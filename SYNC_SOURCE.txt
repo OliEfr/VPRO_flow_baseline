@@ -1,0 +1,5 @@
+source=/mnt/data/workspace/code/lerobot_policy_lam_plain
+branch=codex/mfseq-rope-multiview-dualaug-learned
+commit=0da75e5ef9fe172c2b20f637f587b76bf9af24a1
+feature=mfseq_rope_multiview_dualaug_learned
+synced_at=2026-06-16
