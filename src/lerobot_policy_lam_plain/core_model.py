@@ -24,6 +24,13 @@ def pair(value: int | tuple[int, int]) -> tuple[int, int]:
     return (value, value) if not isinstance(value, tuple) else value
 
 
+# Resolution of the precomputed flow target (see the flow-pool build script in
+# vpro_mimicgen_eval/conversion/). Fixed by the artifact, asserted against the batch at
+# runtime — deliberately not a config knob.
+FLOW_TARGET_HW = (32, 32)
+FLOW_CHANNELS = 2
+
+
 @dataclass
 class LatentStats:
     latent_std: float
@@ -61,6 +68,10 @@ class PlainLAMModel(nn.Module):
         dual_view_aug_blur_sigma: tuple[float, float] = (0.0, 0.0),
         dual_view_aug_max_translate_px: int = 0,
         dual_view_aug_debug_prints: int = 0,
+        use_flow_decoder: bool = False,
+        flow_norm_scale: float = 0.0,
+        flow_decoder_weight: float = 0.0,
+        flow_diagnostics: bool = False,
     ):
         super().__init__()
         if latent_ablation not in {"none", "permute_batch"}:
@@ -153,6 +164,53 @@ class PlainLAMModel(nn.Module):
             nn.Linear(dim, channels * patch_height * patch_width),
             Rearrange("b 1 h w (c p1 p2) -> b c 1 (h p1) (w p2)", p1=patch_height, p2=patch_width),
         )
+
+        # Auxiliary optical-flow decoder (LAOF-style, arXiv 2511.16407): a literal mirror of
+        # pixel_decoder + a per-token linear head onto the precomputed 32x32x2 flow target.
+        # Divergences from LAOF's released code, each deliberate and recorded in the brain:
+        #  - their d_flow conditions on z ONLY (their z is 128-d); ours consumes the same
+        #    DETACHED first-frame context as pixel_decoder, because an 8-d latent cannot
+        #    localize the arm — both objectives still reach the encoder only through the latent;
+        #  - their target is an HSV->RGB-rendered, SAM-masked flow image; ours is raw (u, v)
+        #    normalized by a fixed scale (no hue wrap, no saturation clip, no masking);
+        #  - their loss is MSE on [-0.5, 0.5] images; ours is the same smooth-L1 family as the
+        #    pixel reconstruction, weighted by an explicitly calibrated flow_decoder_weight
+        #    (their code has NO weight anywhere — the implicit weight lives in their shared
+        #    image normalization, the SAM mask, and per-env sigma clip constants).
+        # Modules are constructed only when the gate is on, so the gate-off tree stays
+        # bit-identical to the frozen 0da75e5e baseline (tests/forward_fingerprint.py).
+        self.use_flow_decoder = use_flow_decoder
+        self.flow_norm_scale = float(flow_norm_scale)
+        self.flow_decoder_weight = float(flow_decoder_weight)
+        self.flow_diagnostics = flow_diagnostics
+        self.flow_decoder = None
+        self.flow_to_flow = None
+        if use_flow_decoder:
+            flow_h, flow_w = FLOW_TARGET_HW
+            if flow_h % self.grid_h != 0 or flow_w % self.grid_w != 0:
+                raise ValueError(
+                    f"Flow target {FLOW_TARGET_HW} must be divisible by the token grid "
+                    f"({self.grid_h}, {self.grid_w})."
+                )
+            flow_p1 = flow_h // self.grid_h
+            flow_p2 = flow_w // self.grid_w
+            self.flow_decoder = Transformer(
+                depth=spatial_depth,
+                dim=dim,
+                dim_context=dim,
+                dim_head=dim_head,
+                heads=heads,
+                attn_dropout=attn_dropout,
+                ff_dropout=ff_dropout,
+                attention_backend=attention_backend,
+                peg=True,
+                peg_causal=True,
+                has_cross_attn=True,
+            )
+            self.flow_to_flow = nn.Sequential(
+                nn.Linear(dim, FLOW_CHANNELS * flow_p1 * flow_p2),
+                Rearrange("b 1 h w (c p1 p2) -> b c 1 (h p1) (w p2)", p1=flow_p1, p2=flow_p2),
+            )
 
     @property
     def action_shape(self) -> tuple[int, int]:
@@ -451,14 +509,95 @@ class PlainLAMModel(nn.Module):
             "latent_abs_mean": latent_stats.latent_abs_mean,
         }
 
+    def _apply_flow_supervision(
+        self,
+        *,
+        flow_target: torch.Tensor,
+        pixel_context: torch.Tensor,
+        action_context: torch.Tensor,
+        video_shape: tuple[int, ...],
+        attn_bias: torch.Tensor,
+        batch_size: int,
+        num_futures: int,
+        num_pairs: int,
+    ) -> tuple[torch.Tensor, dict[str, float]]:
+        """Decode the precomputed flow target from (detached first-frame context, latent).
+
+        Returns a per-sample flow loss (shape [batch_size]) and its metrics. All rows are
+        supervised (flow validity == pair validity, asserted upstream), so this is a plain
+        mean — none of the masked-mean machinery the CLAM grounding head needed.
+        """
+        flow_h, flow_w = FLOW_TARGET_HW
+        expected = (num_pairs, flow_h, flow_w, FLOW_CHANNELS)
+        if tuple(flow_target.shape) != expected:
+            raise ValueError(
+                f"flow_target shape {tuple(flow_target.shape)} does not match the expected "
+                f"{expected} ((batch*num_futures, H, W, 2) in the artifact's layout)."
+            )
+
+        flow_decoded = self.flow_decoder(
+            pixel_context, video_shape=video_shape, attn_bias=attn_bias, context=action_context
+        )
+        flow_decoded = rearrange(
+            flow_decoded, "(b t) (h w) d -> b t h w d", b=num_pairs, h=self.grid_h, w=self.grid_w
+        )
+        flow_pred = self.flow_to_flow(flow_decoded)  # (num_pairs, 2, 1, flow_h, flow_w)
+
+        target = rearrange(flow_target, "b h w c -> b c 1 h w").to(flow_pred.dtype)
+        target = target / self.flow_norm_scale
+
+        per_pair = F.smooth_l1_loss(flow_pred, target, reduction="none", beta=0.1).mean(dim=(1, 2, 3, 4))
+        flow_per_sample = rearrange(per_pair, "(b k) -> b k", b=batch_size, k=num_futures).mean(dim=1)
+
+        with torch.no_grad():
+            # Predict-the-batch-mean reference: the flow loss must sit clearly below this by
+            # ~ckpt 20k or the head is not learning (static camera => the mean is a strong floor).
+            mean_target = target.mean(dim=0, keepdim=True).expand_as(target)
+            baseline = F.smooth_l1_loss(mean_target, target, reduction="mean")
+
+        metrics = {
+            "flow_loss": float(per_pair.mean().detach().item()),
+            "flow_loss_baseline": float(baseline.detach().item()),
+        }
+        return flow_per_sample, metrics
+
+    def _flow_gradient_diagnostics(
+        self,
+        recon_per_sample: torch.Tensor,
+        flow_per_sample: torch.Tensor,
+        continuous_latents: torch.Tensor,
+        step: int,
+    ) -> None:
+        """FLOW_DIAG: gradient-norm ratio of the two objectives AT THE SHARED LATENT.
+
+        The CLAM-arm calibration method (relative loss magnitude is not a usable proxy).
+        `lambda_balanced = |dL_recon/dz| / |dL_flow/dz|`; the committed weight is the median
+        over the run's last quarter, divided by 10. Calibration runs only (flow_diagnostics).
+        """
+        if step % 50 != 0:
+            return
+        if torch.distributed.is_available() and torch.distributed.is_initialized():
+            if torch.distributed.get_rank() != 0:
+                return
+        g_recon = torch.autograd.grad(recon_per_sample.mean(), continuous_latents, retain_graph=True)[0]
+        g_flow = torch.autograd.grad(flow_per_sample.mean(), continuous_latents, retain_graph=True)[0]
+        n_recon = float(g_recon.norm().detach().item())
+        n_flow = float(g_flow.norm().detach().item())
+        lambda_balanced = n_recon / max(n_flow, 1e-12)
+        print(
+            f"FLOW_DIAG step={step} g_recon={n_recon:.6e} g_flow={n_flow:.6e} "
+            f"lambda_balanced={lambda_balanced:.6e} flow_loss={float(flow_per_sample.mean().detach().item()):.6e}",
+            flush=True,
+        )
+
     def forward(
         self,
         video: torch.Tensor,
         *,
         step: int = 0,
         reduction: str = "mean",
+        flow_target: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, dict[str, float]]:
-        del step
         video = self._normalize_video_input(video)
         idm_video, decoder_video = self._make_training_views(video)
         batch_size = video.shape[0]
@@ -517,7 +656,34 @@ class PlainLAMModel(nn.Module):
         else:
             per_sample_loss = rearrange(per_pair_loss, "(b k) -> b k", b=batch_size, k=num_futures).mean(dim=1)
 
+        flow_metrics: dict[str, float] = {}
+        recon_per_sample = per_sample_loss
+        if self.use_flow_decoder:
+            if flow_target is None:
+                raise ValueError("use_flow_decoder is on but forward() received no flow_target.")
+            if is_multiview:
+                raise ValueError("use_flow_decoder does not support multi-view input.")
+            flow_per_sample, flow_metrics = self._apply_flow_supervision(
+                flow_target=flow_target,
+                pixel_context=pixel_context,
+                action_context=action_context,
+                video_shape=video_shape,
+                attn_bias=attn_bias,
+                batch_size=batch_size,
+                num_futures=num_futures,
+                num_pairs=first_bkv.shape[0],
+            )
+            if self.flow_diagnostics and self.training and torch.is_grad_enabled():
+                self._flow_gradient_diagnostics(recon_per_sample, flow_per_sample, continuous_latents, step)
+            # loss(lambda) - loss(0) == lambda * flow_loss, asserted by tests/test_flow_decoder.py
+            per_sample_loss = recon_per_sample + self.flow_decoder_weight * flow_per_sample
+        elif flow_target is not None:
+            raise ValueError("forward() received flow_target but use_flow_decoder is off.")
+
         metrics = self._build_metrics(per_sample_loss=per_sample_loss, continuous_latents=continuous_latents)
+        if self.use_flow_decoder:
+            metrics["pixel_loss"] = float(recon_per_sample.mean().detach().item())
+            metrics.update(flow_metrics)
         if reduction == "none":
             return per_sample_loss, metrics
         if reduction != "mean":

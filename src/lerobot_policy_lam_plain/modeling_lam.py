@@ -65,7 +65,21 @@ class LAMPolicy(PreTrainedPolicy):
             dual_view_aug_blur_sigma=config.dual_view_aug_blur_sigma,
             dual_view_aug_max_translate_px=config.dual_view_aug_max_translate_px,
             dual_view_aug_debug_prints=config.dual_view_aug_debug_prints,
+            # getattr-tolerant so checkpoints whose config predates the flow keys still load.
+            use_flow_decoder=getattr(config, "use_flow_decoder", False),
+            flow_norm_scale=getattr(config, "flow_norm_scale", 0.0),
+            flow_decoder_weight=getattr(config, "flow_decoder_weight", 0.0),
+            flow_diagnostics=getattr(config, "flow_diagnostics", False),
         )
+        if getattr(config, "use_flow_decoder", False):
+            print(
+                "FLOW_DECODER ON: "
+                f"label_key={config.flow_label_key} "
+                f"norm_scale={config.flow_norm_scale:.6e} "
+                f"weight={config.flow_decoder_weight:.6e} "
+                f"diagnostics={config.flow_diagnostics}",
+                flush=True,
+            )
         if getattr(config, "compile_model", False):
             # torch.compile for speed (user directive): first-step latency spike, then faster steps.
             self.lam = torch.compile(self.lam, mode=config.compile_mode)
@@ -255,6 +269,45 @@ class LAMPolicy(PreTrainedPolicy):
     def _zero_loss(self) -> torch.Tensor:
         return next(self.parameters()).sum() * 0.0
 
+    def _extract_flow_target(self, batch: dict[str, Tensor], valid_pair: Tensor) -> Tensor:
+        """Pull the precomputed flow rows for this batch and tripwire them against validity.
+
+        The artifact stores `<flow_label_key>` per frame (zero-filled on the last `offset`
+        rows of each episode) and `<flow_label_key>_is_valid` (1 iff a (t, t+offset) pair
+        exists). Pair validity as computed from `<cam>_is_pad` must agree row-for-row with
+        the artifact's validity — a guard that actually fires on misalignment.
+        """
+        key = self.config.flow_label_key
+        if key not in batch:
+            raise ValueError(
+                f"use_flow_decoder is on but {key!r} is not in the batch — is the policy "
+                "training on the flow pool?"
+            )
+        flow = batch[key]
+        if not torch.is_tensor(flow):
+            flow = torch.as_tensor(flow)
+        flow = flow.to(device=valid_pair.device, dtype=torch.float32)
+
+        valid_key = f"{key}_is_valid"
+        if valid_key not in batch:
+            raise ValueError(f"use_flow_decoder is on but {valid_key!r} is not in the batch.")
+        artifact_valid = batch[valid_key]
+        if not torch.is_tensor(artifact_valid):
+            artifact_valid = torch.as_tensor(artifact_valid)
+        artifact_valid = artifact_valid.to(device=valid_pair.device).reshape(-1).to(torch.bool)
+        if artifact_valid.shape != valid_pair.shape:
+            raise ValueError(
+                f"FLOW_VALIDITY_CHECK: {valid_key!r} shape {tuple(artifact_valid.shape)} vs "
+                f"pair validity {tuple(valid_pair.shape)}."
+            )
+        if not torch.equal(artifact_valid, valid_pair):
+            raise ValueError(
+                "FLOW_VALIDITY_CHECK: the artifact's validity disagrees with the pair validity "
+                f"({int((artifact_valid != valid_pair).sum().item())} of {valid_pair.numel()} rows) "
+                "— the flow rows are misaligned with the sampled windows."
+            )
+        return flow[valid_pair]
+
     def forward(self, batch: dict[str, Tensor], reduction: str = "mean") -> tuple[Tensor, dict[str, Any]]:
         if reduction not in {"mean", "none"}:
             raise ValueError(f"Unsupported reduction={reduction!r}.")
@@ -269,7 +322,13 @@ class LAMPolicy(PreTrainedPolicy):
             return zero, output_dict
 
         valid_video = video[valid_pair]
-        loss_or_losses, metrics = self.lam(valid_video, step=self._train_step + 1, reduction=reduction)
+        if getattr(self.config, "use_flow_decoder", False):
+            flow_target = self._extract_flow_target(batch, valid_pair)
+            loss_or_losses, metrics = self.lam(
+                valid_video, step=self._train_step + 1, reduction=reduction, flow_target=flow_target
+            )
+        else:
+            loss_or_losses, metrics = self.lam(valid_video, step=self._train_step + 1, reduction=reduction)
         output_dict = dict(metrics)
         output_dict["valid_pairs"] = int(valid_pair.sum().item())
         output_dict["camera_key"] = camera_key

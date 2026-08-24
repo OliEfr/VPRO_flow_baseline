@@ -1,5 +1,32 @@
-source=/mnt/data/workspace/code/lerobot_policy_lam_plain
+package=lerobot_policy_lam_plain
+variant=flow (LAOF-style auxiliary optical-flow decoder; precomputed RAFT flow target)
+
+# Two provenance halves. The arm's validity depends on the baseline half being unmodified
+# (checked: tests/forward_fingerprint.py must print loss=6.261017322540e-01 n_params=99306
+# with the gate off, bit-identical to the frozen tree).
+
+[baseline] git commit b361527 — verbatim frozen tree
+source=lerobot_policy_lam_plain_dino @ 845f70a (git archive), itself md5-verified 14/14 vs
+  /gpfs/projects/ehpc637/oliver_hausdoerfer/code/lerobot_policy_lam_plain_mfseq_rope_multiview_dualaug_learned_0da75e5e_20260616
+repo=lerobot_policy_lam_plain
 branch=codex/mfseq-rope-multiview-dualaug-learned
 commit=0da75e5ef9fe172c2b20f637f587b76bf9af24a1
-feature=mfseq_rope_multiview_dualaug_learned
-synced_at=2026-06-16
+note=the current rlfv standard tree; MimicGen arm A's teacher 43611696 was trained on it
+
+[flow delta] — REIMPLEMENTED, not vendored
+files=configuration_lam.py core_model.py modeling_lam.py (+ tests/)
+reference=https://github.com/XizoB/LAOF @ 29c8d9789dc01031cbfe0a1ec91bc2ecc49e2bd0 (CVPR 2026, arXiv 2511.16407)
+license_note=the LAOF repo carries NO LICENSE file (README badge only) => no code copied
+  verbatim; the mechanism was reimplemented against our own pixel_decoder as the template.
+divergences_from_reference=(recorded in the brain page mimicgen-flow-baseline)
+  1. flow decoder conditions on the DETACHED first-frame context + latent (mirror of our
+     pixel_decoder); theirs is z-only (their z is 128-d, ours 8-d cannot localize)
+  2. target is raw (u,v)/flow_norm_scale, not their SAM-masked HSV->RGB uint8 rendering
+  3. loss is smooth_l1 beta=0.1 (our recon family), not MSE
+  4. explicit calibrated flow_decoder_weight; their code has NO weight anywhere (implicit
+     weight = shared image normalization + SAM mask + per-env sigma clip)
+  5. frame stride 5 (0.25 s @ 20 fps), 256^2 -> 32x32 target; theirs stride 1, 64x64
+
+# Snapshot rule: deploy as $WD/code/lerobot_policy_lam_plain_flow_<shortcommit>_<YYYYMMDD>,
+# where <shortcommit> is the last commit touching src/ (check: git diff <commit> -- src/ is
+# empty). Cut a NEW snapshot if src/ changes.

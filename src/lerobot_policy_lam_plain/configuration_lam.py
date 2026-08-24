@@ -63,6 +63,23 @@ class LAMConfig(PreTrainedConfig):
     dual_view_aug_max_translate_px: int = 0
     dual_view_aug_debug_prints: int = 0
 
+    # Auxiliary optical-flow decoder (LAOF-style, arXiv 2511.16407). All keys are inert
+    # unless use_flow_decoder is True; with the gate off this package must stay bit-identical
+    # to the frozen 0da75e5e tree (checked by tests/forward_fingerprint.py).
+    # The flow target is a PRECOMPUTED per-frame parquet feature (raw 2-channel RAFT flow,
+    # [32, 32, 2] float16, in 256-scale pixel units) delivered by the dataloader; the model
+    # never runs a flow network.
+    use_flow_decoder: bool = False
+    flow_label_key: str = "flow_labels.raft_dt5"
+    # Fixed normalizer for the flow target (global RMS over valid rows, from the precompute
+    # manifest). A config constant rather than a stats.json lookup so reruns are bit-identical.
+    flow_norm_scale: float = 0.0
+    # λ on the flow loss. No default on purpose: calibrated per setup (gradient-norm balance
+    # at the shared latent, committed at balanced/10 — the CLAM-arm discipline).
+    flow_decoder_weight: float = 0.0
+    # Print FLOW_DIAG gradient-ratio lines (calibration runs only).
+    flow_diagnostics: bool = False
+
     optimizer_lr: float = 1e-4
     optimizer_betas: tuple[float, float] = (0.9, 0.999)
     optimizer_eps: float = 1e-8
@@ -113,6 +130,33 @@ class LAMConfig(PreTrainedConfig):
                 "dual_view_aug_debug_prints must be >= 0, "
                 f"got {self.dual_view_aug_debug_prints}."
             )
+        self._validate_flow_decoder()
+
+    def _validate_flow_decoder(self) -> None:
+        if not self.use_flow_decoder:
+            return
+        if not isinstance(self.flow_label_key, str) or not self.flow_label_key.strip():
+            raise ValueError("flow_label_key must be a non-empty string when use_flow_decoder is on.")
+        if not self.flow_norm_scale > 0.0:
+            raise ValueError(
+                f"flow_norm_scale must be > 0 when use_flow_decoder is on, got {self.flow_norm_scale}. "
+                "Take it from the flow artifact's manifest (global RMS over valid rows)."
+            )
+        if not self.flow_decoder_weight > 0.0:
+            raise ValueError(
+                f"flow_decoder_weight must be > 0 when use_flow_decoder is on, got {self.flow_decoder_weight}. "
+                "Calibrate it (gradient-norm balance at the latent, committed at balanced/10)."
+            )
+        if len(self._selected_future_offsets()) != 1:
+            raise ValueError(
+                "use_flow_decoder supports exactly one future offset (the precomputed flow is "
+                f"per (t, t+offset) pair), got future_frame_offsets={self.future_frame_offsets!r}."
+            )
+        if self.dual_view_augmentation:
+            raise ValueError(
+                "use_flow_decoder requires dual_view_augmentation=false: the precomputed flow "
+                "was extracted from the raw frames and would mismatch augmented views."
+            )
 
     @staticmethod
     def _validate_range(name: str, value: tuple[float, float]) -> None:
@@ -157,6 +201,12 @@ class LAMConfig(PreTrainedConfig):
             raise ValueError(
                 f"camera_keys contains unavailable image features {tuple(missing)}. "
                 f"Available image features: {tuple(self.image_features.keys())}."
+            )
+
+        if self.use_flow_decoder and len(camera_keys) != 1:
+            raise ValueError(
+                "use_flow_decoder supports exactly one camera (the precomputed flow is "
+                f"per-view), got camera_keys={tuple(camera_keys)}."
             )
 
         self.camera_keys = camera_keys
