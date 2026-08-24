@@ -79,11 +79,16 @@ The flow is crisp and **arm-localized**, with the table and background at zero �
 pre-registered *arm-dominated flow* hypothesis is visually confirmed at the data level, before any
 training. Recorded here because it is the arm's central scientific caveat, not a nice picture.
 
+**FULL RUN COMPLETE 2026-08-24** — `PRECOMPUTE_DONE done=10700 skipped=0`, 9,688 s wall
+(2 h 41 m) at **322 pairs/s** effective (decode is serial with RAFT; pure-GPU was 386.6), 13 GB.
+
 | field | value |
 |---|---|
-| `flow_norm_scale` | _pending full run_ (22-episode sample gave 1.777; the committed value comes from the full manifest) |
-| manifest md5 | _pending_ |
-| shards | _pending_ |
+| `flow_norm_scale` | **1.650974** (RMS over all valid components; the 22-episode sample had given 1.777 — the sample was NOT representative enough to commit, which is why the constant comes from the full manifest) |
+| manifest md5 | **`ef7609764363541adc7fddb16fc35c79`** (pinned by `FLOW_ARTIFACT_CHECK`) |
+| shards | **10,700** files, rows **3,173,061**, valid **3,119,561** — both identities EXACT |
+| magnitudes | p50 0.0577 / p99 12.11 px (full pool) |
+| determinism | **20 episodes re-run bit-exact** |
 
 ---
 

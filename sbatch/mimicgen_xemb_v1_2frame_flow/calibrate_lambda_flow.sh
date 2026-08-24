@@ -69,7 +69,7 @@ EXPECT_EPISODES=9750
 EXPECT_ODI="[0, 5]"
 EXPECT_CAMERA=observation.images.frontview
 EXPECT_FLOW_KEY=flow_labels.raft_dt5
-EXPECT_FLOW_NORM_SCALE=FILL_ME_FLOW_NORM_SCALE
+EXPECT_FLOW_NORM_SCALE=1.650974
 
 ENV_DIR=/gpfs/projects/ehpc637/felix_minzenmay2/envs/rlfv2
 WD=/gpfs/projects/ehpc637/oliver_hausdoerfer

@@ -81,10 +81,14 @@ EXPECT_EPISODES=9750
 EXPECT_ODI="[0, 5]"
 EXPECT_CAMERA=observation.images.frontview
 EXPECT_FLOW_KEY=flow_labels.raft_dt5
-# Filled by make_flow_bundle.py / from the artifact manifest. dryrun_guards.sh REFUSES while the
-# sentinels are still here, so an unfilled bundle cannot reach the queue.
-EXPECT_FLOW_NORM_SCALE=FILL_ME_FLOW_NORM_SCALE
-EXPECT_MANIFEST_MD5=FILL_ME_MANIFEST_MD5
+# Both values come from the artifact's own manifest.json, filled 2026-08-24 after the full
+# precompute: flow_rms over all 3,119,561 valid rows, and the md5 of the manifest that records
+# which flow bytes those are. They are asserted against the deployed pool at run time, so a pool
+# rebuilt with different settings cannot silently train this arm.
+# (The remaining FILL_ME is FLOW_CODE_STEM below: it can only be filled at deployment, when the
+# snapshot dir name exists. dryrun_guards.sh refuses while any sentinel remains.)
+EXPECT_FLOW_NORM_SCALE=1.650974
+EXPECT_MANIFEST_MD5=ef7609764363541adc7fddb16fc35c79
 EXPECT_POOL_EPISODES=10700
 EXPECT_POOL_FRAMES=3173061
 RESUME_FROM=${RESUME_FROM:-}

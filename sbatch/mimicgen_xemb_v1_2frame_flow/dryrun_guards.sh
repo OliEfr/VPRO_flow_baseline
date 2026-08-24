@@ -35,7 +35,10 @@ echo
 # --- NEGATIVE CONTROL 1: an unfilled bundle must never reach the queue. ----------------------
 # The FILL_ME sentinels are the deliberate tripwire between "scripts written" and "arm runnable".
 echo "=============== FILL_ME sentinels (must be ABSENT before submission) ==============="
-sentinels=$(grep -l "FILL_ME_" "$D"/*.sh "$D"/*.json 2>/dev/null | xargs -r -n1 basename | tr '\n' ' ')
+# NB exclude this script: it contains the sentinel string by construction (in the pattern and in
+# the message below), so including it would report a permanent false positive.
+sentinels=$(grep -l "FILL_ME_" "$D"/*.sh "$D"/*.json 2>/dev/null \
+  | grep -v "/dryrun_guards.sh$" | xargs -r -n1 basename | tr '\n' ' ')
 if [ -n "$sentinels" ]; then
   echo "  unfilled: $sentinels"
   echo "  ==> EXPECTED PRE-FILL STATE. This arm is NOT submittable until:"
