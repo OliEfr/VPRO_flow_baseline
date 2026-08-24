@@ -1,0 +1,263 @@
+#!/bin/bash
+# === MimicGen flow baseline (run10-mg) — LAM teacher, SINGLE view, AUXILIARY OPTICAL FLOW ===
+#
+# Stage 1 of the LAOF-style flow arm (LAOF: arXiv 2511.16407, CVPR 2026). The comparison target
+# is arm A of mimicgen_xemb_v1_2frame: teacher 43611696 (probe MLP R2 0.4999) -> policy 43630801
+# (PANDA10 0.182 / 0.190 / 0.200 @40/60/80k; Table-I 6-task@60k 31.0).
+#
+# WHAT THIS ARM ASKS. Table I ablates only FREE information (pixels). Competitors argue that
+#   motion supervision — optical flow or point tracks — is what makes a latent action-relevant.
+#   This arm buys that supervision and measures what it is worth on our own pipeline:
+#     L = L_recon + lambda * smooth_l1(d_flow(z, ctx), flow_{t->t+5} / flow_norm_scale)
+#   Everything else is arm A: same IDM, same 8-d continuous difference latent, same pixel FDM,
+#   same 9,750 episodes, same schedule, same seed. The flow decoder is discarded after training
+#   exactly like the pixel decoder, so the exported latent is byte-comparable to arm A's.
+#
+# WHY THE TARGET IS PRECOMPUTED. RAFT in the training loop measured 1.83x per step on a 4090
+#   (raft_large fp32, bs32) — ~+15 cluster GPU-h per run, recomputing each pair's flow ~4x over
+#   training, and never bit-reproducible across reruns. Precomputed once on st-07 (2.2 GPU-h),
+#   the teacher pays only the decoder (+22%) and the flow bytes are frozen behind a manifest md5.
+#
+# WHERE WE DIVERGE FROM LAOF, AND WHY (their repo has NO LICENSE file, so nothing was copied;
+# the mechanism was reimplemented against our own pixel_decoder):
+#   1. d_flow reads the DETACHED first-frame context as well as z. Theirs is z-only, but their
+#      z is 128-d; ours is 8-d and cannot encode WHERE the arm is. Detachment keeps both
+#      objectives reaching the encoder only through the latent, so lambda stays well-defined.
+#   2. Raw (u, v) target, not their SAM-masked HSV->RGB uint8 image. No hue wrap, no saturation
+#      clip, no LangSAM dependency (their masking exists for dynamic distractors; MimicGen's
+#      agentview is static and distractor-free).
+#   3. An EXPLICIT calibrated lambda. Their code carries NO weight anywhere (loss = recon + flow,
+#      1.0/1.0); their implicit weighting lives in a shared [-0.5, 0.5] image normalization, a
+#      mostly-black masked target and a hand-tuned per-env sigma clip. Our target has different
+#      scales, so the honest equivalent is to calibrate — see calibrate_lambda_flow.sh.
+#   4. Stride 5 (0.25 s at 20 fps), 256^2 -> 32x32 target. Theirs: stride 1, 64x64.
+#
+# PRE-REGISTERED, BEFORE ANY RESULT. The frontside cameras are robot-dominated and object-poor
+#   (brain: mimicgen-sim-suite), and the sanity panels confirm the flow is crisply ARM-localized.
+#   So this arm supervises mostly EMBODIMENT-SPECIFIC motion in a latent that must transfer
+#   across 6 robots. That could help (denser motion signal) or hurt (amplified embodiment
+#   identity, the mechanism that sank LIBERO run6). Either sign is the finding; say so first.
+#
+# POWER, ALSO PRE-REGISTERED. At 50 rollouts x 10 combos the se of a DIFFERENCE between two arms
+#   is ~0.025, so only |delta| >= 0.05 registers. LAOF's own +4.2 pp would land at ~1.7 sigma and
+#   the closest published prior on this simulator family (Latent Policy Steering, arXiv
+#   2507.13340, cross-embodiment robosuite) measured +1.5 to +3.3 pp. An underpowered null is
+#   UNDERPOWERED, not "no effect". Read the 40k/60k/80k trend, not one cell.
+#
+# WATCH latent_std, NOT THE LOSS. Scalar loss is blind to collapse (LIBERO run10 attempt 1 sat at
+#   a healthy 0.008 while latent_std fell 145x). Healthy is ~0.5-0.6 from ~2k on; below ~0.05 is
+#   collapse. Seed 1000 matches arm A and has collapsed twice on this project; the rescue is 1003
+#   and A SEED SWITCH IS A CONFOUND TO RECORD, NOT A FREE RETRY.
+#   Also check flow_loss against flow_loss_baseline (predict-the-batch-mean) around ckpt 20k: with
+#   a static camera the mean-flow image is a strong floor, so flow_loss must sit clearly below it
+#   or the head is not learning. Both land in the offline wandb store, not stdout.
+#
+# Usage:  sbatch --export=ALL,LAMBDA=<calibrated> train_lam_flow.sh
+#SBATCH -A ehpc637
+#SBATCH -q acc_ehpc
+# 12h: arm A's teacher ran 4:28:35 and the flow decoder measured +22% per step locally, so
+# ~5h30m expected. Walltime is the scheduling lever on this cluster (Slurm backfills only into
+# gaps >= the REQUESTED time), so do not inherit a 36h ask. -t does not affect the model.
+#SBATCH -t 12:00:00
+#SBATCH -N 1
+#SBATCH -n 1
+#SBATCH -c 80
+#SBATCH --gres=gpu:4
+#SBATCH -J mgxemb_lam_flow
+#SBATCH -o /gpfs/scratch/ehpc637/oliver_hausdorfer/runs_lerobot/outputs/slurm/%j_%x.out
+#SBATCH -e /gpfs/scratch/ehpc637/oliver_hausdorfer/runs_lerobot/outputs/slurm/%j_%x.err
+
+set -euo pipefail
+RUN_SET=mimicgen_xemb_v1_2frame_flow
+VIEW=flow
+SEED=${SEED:-1000}
+STEPS=100000
+SAVE_FREQ=10000
+NPROC=4
+BATCH=32                      # PER RANK -> effective 128, same as arm A
+WORKERS=${WORKERS:-20}
+CACHE_SIZE=${CACHE_SIZE:-20}
+EXPECT_EPISODES=9750
+EXPECT_ODI="[0, 5]"
+EXPECT_CAMERA=observation.images.frontview
+EXPECT_FLOW_KEY=flow_labels.raft_dt5
+# Filled by make_flow_bundle.py / from the artifact manifest. dryrun_guards.sh REFUSES while the
+# sentinels are still here, so an unfilled bundle cannot reach the queue.
+EXPECT_FLOW_NORM_SCALE=FILL_ME_FLOW_NORM_SCALE
+EXPECT_MANIFEST_MD5=FILL_ME_MANIFEST_MD5
+EXPECT_POOL_EPISODES=10700
+EXPECT_POOL_FRAMES=3173061
+RESUME_FROM=${RESUME_FROM:-}
+# No default: an uncalibrated lambda is the one mistake this arm cannot absorb.
+LAMBDA=${LAMBDA:?set LAMBDA from calibrate_lambda_flow.sh (CALIB_LAMBDA_COMMIT)}
+
+ENV_DIR=/gpfs/projects/ehpc637/felix_minzenmay2/envs/rlfv2
+WD=/gpfs/projects/ehpc637/oliver_hausdoerfer
+SCRATCH=/gpfs/scratch/ehpc637/oliver_hausdorfer
+CODE_DIR=$WD/code
+LEROBOT_CODE_DIR=$CODE_DIR/lerobot_fork_6ca5209c_20260626
+POLICY_CODE_DIR=$CODE_DIR/${FLOW_CODE_STEM:-lerobot_policy_lam_plain_flow_FILL_ME_SNAPSHOT}
+SCRIPT_DIR=$WD/sbatch/$RUN_SET
+CONFIG_PATH=$SCRIPT_DIR/mimicgen_lam_flow_train_config.json
+FLOW_POOL_ROOT=$SCRATCH/cache/huggingface/lerobot/mimicgen_allemb_frontside_flowraft32
+SLURM_LOG_DIR=$SCRATCH/runs_lerobot/outputs/slurm
+RUN_NAME=mgxemb_lam_flow_$((STEPS/1000))k_lambda${LAMBDA}_seed${SEED}
+OUTPUT_DIR=$SCRATCH/runs_lerobot/outputs/train/$(date +%F)/${SLURM_JOB_ID}_${RUN_NAME}
+
+RESUME_ARGS=""
+if [ -n "$RESUME_FROM" ]; then
+  test -d "$RESUME_FROM" || { echo "RESUME_FAIL no such checkpoint dir: $RESUME_FROM" >&2; exit 1; }
+  CONFIG_PATH=$RESUME_FROM/pretrained_model/train_config.json
+  test -f "$CONFIG_PATH" || { echo "RESUME_FAIL no train_config.json under $RESUME_FROM" >&2; exit 1; }
+  OUTPUT_DIR=$(dirname "$(dirname "$RESUME_FROM")")
+  RESUME_ARGS="--resume=true"
+  echo "RESUME from $RESUME_FROM -> continuing $OUTPUT_DIR"
+fi
+
+test -d "$LEROBOT_CODE_DIR/src"; test -d "$POLICY_CODE_DIR/src"; test -f "$CONFIG_PATH"
+
+module load ffmpeg/7.0.1-gcc
+set +u; source "$ENV_DIR/bin/activate"; set -u
+export HF_HOME="$SCRATCH/cache/huggingface"
+export HF_HUB_CACHE="$SCRATCH/cache/huggingface/hub"
+export HF_LEROBOT_HOME="$SCRATCH/cache/huggingface/lerobot"
+export HF_DATASETS_CACHE="$SCRATCH/cache/huggingface/datasets/$SLURM_JOB_ID"
+export TMPDIR="$SCRATCH/tmp"
+export TORCH_HOME="$SCRATCH/cache/torch"
+export WANDB_CACHE_DIR="$SCRATCH/cache/wandb_cache"
+export HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1 WANDB_MODE=offline
+export LD_LIBRARY_PATH="/apps/ACC/GCC/15.2.0_nvptx-tools/lib64:$ENV_DIR/lib:${LD_LIBRARY_PATH:-}"
+export PYTHONUNBUFFERED=1
+export LEROBOT_VIDEO_DECODER_CACHE_SIZE="$CACHE_SIZE"
+# The flow tree FIRST: it shares the package name lerobot_policy_lam_plain with the 0da75e5e
+# snapshot, the CLAM and DINO snapshots, and an editable install inside rlfv2 — PYTHONPATH order
+# is the only selector. SNAPSHOT_CHECK turns that from a hope into a verified fact.
+export PYTHONPATH="$POLICY_CODE_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+
+mkdir -p "$SLURM_LOG_DIR" "$HF_DATASETS_CACHE" "$TMPDIR" "$(dirname "$OUTPUT_DIR")"
+scontrol update JobId="$SLURM_JOB_ID" JobName="$RUN_NAME" >/dev/null 2>&1 || true
+echo "TRAIN $RUN_NAME (${NPROC}x${BATCH}=$((NPROC * BATCH)) eff, ${WORKERS}w/rank, cache=$CACHE_SIZE, seed=$SEED, lambda=$LAMBDA) -> $OUTPUT_DIR"
+echo "MEMORY_WATCH cap is 488.3 GiB (-c 80); the MimicGen CLAM teacher measured 113.8 GiB. Check sacct -j \$SLURM_JOB_ID -o MaxRSS after ~1 h."
+echo "WATCH latent_std (collapse detector; the loss is blind) and flow_loss vs flow_loss_baseline at ~20k."
+python -c "import lerobot, lerobot_policy_lam_plain as m; print('lerobot', lerobot.__version__, '| lam_plain ->', m.__file__)"
+
+if [ -z "$RESUME_FROM" ]; then
+python - "$CONFIG_PATH" "$POLICY_CODE_DIR" "$EXPECT_EPISODES" "$EXPECT_ODI" "$SEED" \
+         "$LAMBDA" "$EXPECT_CAMERA" "$EXPECT_FLOW_KEY" "$EXPECT_FLOW_NORM_SCALE" \
+         "$FLOW_POOL_ROOT" "$EXPECT_MANIFEST_MD5" "$EXPECT_POOL_EPISODES" "$EXPECT_POOL_FRAMES" <<'PYEOF'
+import hashlib, json, sys
+from pathlib import Path
+import lerobot_policy_lam_plain as pkg
+from lerobot_policy_lam_plain.configuration_lam import LAMConfig
+
+(cfg_path, code_dir, exp_eps, exp_odi, seed, lam, exp_cam, exp_flow_key,
+ exp_scale, flow_pool, exp_manifest_md5, exp_pool_eps, exp_pool_frames) = sys.argv[1:14]
+
+# --- SNAPSHOT_CHECK ---------------------------------------------------------------------
+loaded = Path(pkg.__file__).resolve()
+expected_root = Path(code_dir).resolve()
+assert str(loaded).startswith(str(expected_root)), f"SNAPSHOT_CHECK_FAIL loaded {loaded}, expected under {expected_root}"
+print(f"SNAPSHOT_CHECK_OK {loaded}")
+
+raw = json.load(open(cfg_path))
+cfg = LAMConfig(**{k: v for k, v in raw["policy"].items() if k in LAMConfig.__dataclass_fields__})
+
+# --- WINDOW_CHECK -----------------------------------------------------------------------
+odi = cfg.observation_delta_indices
+assert odi == json.loads(exp_odi), f"WINDOW_CHECK_FAIL got {odi}"
+print(f"WINDOW_CHECK_OK observation_delta_indices={odi}")
+
+# --- CAMERA_CHECK: MimicGen keys have NO _image suffix. This exact literal, inherited from a
+# --- LIBERO template, burned 5 h of queue time on the MimicGen CLAM arm.
+cams = [exp_cam]
+assert cfg.camera_keys == cams, f"CAMERA_CHECK_FAIL {cfg.camera_keys} != {cams}"
+assert raw["dataset"]["video_keys_to_load"] == cams, "CAMERA_CHECK_FAIL video_keys_to_load"
+assert cfg.dual_view_augmentation is False, "CAMERA_CHECK_FAIL dual_view_aug should be off"
+print(f"CAMERA_CHECK_OK single view: {cams}")
+
+# --- BUDGET_CHECK -----------------------------------------------------------------------
+eps = raw["dataset"]["episodes"]
+assert len(eps) == int(exp_eps), f"BUDGET_CHECK_FAIL {len(eps)} != {exp_eps}"
+assert eps == sorted(set(eps)), "BUDGET_CHECK_FAIL episodes not sorted/unique"
+print(f"BUDGET_CHECK_OK {len(eps)} teacher episodes (identical to arm A's list)")
+
+# --- FLOW_CHECK: the arm's identity. A silent gate-off would train arm A again under a new name.
+assert cfg.use_flow_decoder is True, "FLOW_CHECK_FAIL use_flow_decoder is off"
+assert cfg.flow_label_key == exp_flow_key, f"FLOW_CHECK_FAIL flow_label_key={cfg.flow_label_key!r}"
+assert f"{cfg.flow_norm_scale:.6f}" == f"{float(exp_scale):.6f}", (
+    f"FLOW_CHECK_FAIL flow_norm_scale={cfg.flow_norm_scale} != {exp_scale} (from the manifest)")
+assert cfg.flow_diagnostics is False, "FLOW_CHECK_FAIL diagnostics should be OFF for a real run"
+print(f"FLOW_CHECK_OK key={cfg.flow_label_key} norm_scale={cfg.flow_norm_scale:.6f} diagnostics=off")
+
+# --- LAMBDA_CHECK: fail closed on LAOF's implicit 1.0. Their unweighted sum is calibrated to
+# --- THEIR target scales (masked, mostly-black, [-0.5,0.5] images); ours is raw (u,v)/RMS.
+lam_f = float(lam)
+assert lam_f > 0, f"LAMBDA_CHECK_FAIL lambda={lam_f}"
+assert lam_f < 1.0, (f"LAMBDA_CHECK_FAIL lambda={lam_f} -- LAOF's code carries no weight at all "
+                     f"(1.0/1.0) against a differently-normalized target; at 1.0 here flow would "
+                     f"swamp reconstruction. Use CALIB_LAMBDA_COMMIT.")
+print(f"LAMBDA_CHECK_OK lambda={lam_f} (config placeholder {cfg.flow_decoder_weight} is overridden by CLI)")
+
+# --- FLOW_ARTIFACT_CHECK: the data half of the arm. Pool identity, feature schema, and the
+# --- manifest md5 that pins WHICH flow bytes these are.
+pool = Path(flow_pool)
+info = json.loads((pool / "meta/info.json").read_text())
+assert info["total_episodes"] == int(exp_pool_eps) and info["total_frames"] == int(exp_pool_frames), (
+    f"FLOW_ARTIFACT_CHECK_FAIL pool is {info['total_episodes']}/{info['total_frames']}, "
+    f"expected {exp_pool_eps}/{exp_pool_frames} -- a different pool voids comparability with arm A")
+feats = info["features"]
+assert exp_flow_key in feats, f"FLOW_ARTIFACT_CHECK_FAIL {exp_flow_key} missing from the pool"
+assert list(feats[exp_flow_key]["shape"]) == [32, 32, 2], f"FLOW_ARTIFACT_CHECK_FAIL shape {feats[exp_flow_key]['shape']}"
+assert feats[exp_flow_key]["dtype"] == "float16", f"FLOW_ARTIFACT_CHECK_FAIL dtype {feats[exp_flow_key]['dtype']}"
+vkey = exp_flow_key + "_is_valid"
+assert vkey in feats, f"FLOW_ARTIFACT_CHECK_FAIL {vkey} missing (the model tripwires on it)"
+assert feats["observation.images.frontview"], "FLOW_ARTIFACT_CHECK_FAIL pool lost the frontview camera"
+manifest = pool / "flow_manifest.json"
+assert manifest.is_file(), f"FLOW_ARTIFACT_CHECK_FAIL no flow_manifest.json at {manifest}"
+md5 = hashlib.md5(manifest.read_bytes()).hexdigest()
+assert md5 == exp_manifest_md5, (
+    f"FLOW_ARTIFACT_CHECK_FAIL manifest md5 {md5} != {exp_manifest_md5} -- these are not the flow "
+    f"bytes this arm was calibrated and verified against")
+man = json.loads(manifest.read_text())
+assert man["offset"] == 5 and man["target_hw"] == [32, 32] and man["camera_key"] == exp_cam, man
+assert man["valid_rows"] == int(exp_pool_frames) - 5 * int(exp_pool_eps), (
+    f"FLOW_ARTIFACT_CHECK_FAIL manifest valid_rows {man['valid_rows']}")
+assert f"{man['flow_norm_scale']:.6f}" == f"{float(exp_scale):.6f}", (
+    f"FLOW_ARTIFACT_CHECK_FAIL config scale {exp_scale} != manifest {man['flow_norm_scale']}")
+print(f"FLOW_ARTIFACT_CHECK_OK {pool.name}: {info['total_episodes']} eps / {info['total_frames']} fr, "
+      f"{man['valid_rows']} valid pairs, {man['model']} iters={man['iters']}, manifest md5 {md5}")
+
+print(f"SEED_CHECK config_seed={raw.get('seed')} (INERT) effective_seed={seed} (CLI wins)")
+
+# --- EQUIVALENCE: every non-flow field must equal arm A's. The arm is only interpretable if
+# --- flow supervision is the ONLY difference from the comparator.
+ref_path = Path(cfg_path).parent / "arm_a_reference_train_config.json"
+if not ref_path.exists():
+    sys.exit(f"EQUIVALENCE_FAIL reference config not found at {ref_path} -- refusing to run an "
+             f"arm whose comparability cannot be verified")
+ref = json.load(open(ref_path))
+allowed = {"use_flow_decoder", "flow_label_key", "flow_norm_scale", "flow_diagnostics"}
+diffs = {k for k in set(raw["policy"]) | set(ref["policy"])
+         if raw["policy"].get(k) != ref["policy"].get(k)} - allowed
+assert not diffs, f"EQUIVALENCE_FAIL policy differs from arm A beyond flow: {sorted(diffs)}"
+# The dataset moves to the flow pool (that is the point), but the EPISODE LIST must not.
+assert raw["dataset"]["episodes"] == ref["dataset"]["episodes"], "EQUIVALENCE_FAIL episode lists differ"
+for k in ("video_backend", "video_keys_to_load"):
+    assert raw["dataset"].get(k) == ref["dataset"].get(k), f"EQUIVALENCE_FAIL dataset.{k} differs"
+assert raw.get("seed") == ref.get("seed"), "EQUIVALENCE_FAIL top-level seed differs"
+print(f"EQUIVALENCE_OK identical to arm A's teacher config except the {len(allowed)} flow fields "
+      f"and the pool path (episode list byte-identical)")
+PYEOF
+fi
+
+"$ENV_DIR/bin/accelerate" launch --multi_gpu --num_processes "$NPROC" --mixed_precision bf16 \
+  -m lerobot.scripts.lerobot_train \
+  --config_path="$CONFIG_PATH" $RESUME_ARGS \
+  --policy.discover_packages_path=lerobot_policy_lam_plain \
+  --policy.flow_decoder_weight="$LAMBDA" \
+  --job_name="$RUN_NAME" --output_dir="$OUTPUT_DIR" \
+  --seed="$SEED" --steps="$STEPS" --batch_size="$BATCH" --num_workers="$WORKERS" \
+  --save_checkpoint=true --save_freq="$SAVE_FREQ" --log_freq=50 \
+  --wandb.enable=true --wandb.mode=offline --wandb.disable_artifact=true
+echo "LAM_DONE_OK $RUN_NAME seed=$SEED lambda=$LAMBDA $(date -u +%FT%TZ)"
