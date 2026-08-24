@@ -245,4 +245,28 @@ expect_raises(lambda: policy_off.lam(torch.rand(2, 3, 2, 256, 256), flow_target=
 expect_raises(lambda: policy_on.lam(torch.rand(2, 3, 2, 256, 256)), "no flow_target")
 print("[9] OK forward rejects target-without-gate and gate-without-target")
 
+# [10] REGRESSION: the flow columns must survive the PROCESSOR PIPELINE.
+# The local train smoke caught this and nothing else would have: `batch_to_transition` keeps only
+# `observation.*`, `action`, `*_is_pad` and a fixed allowlist, so `flow_labels.*` was silently
+# dropped between the dataloader and the policy even though the dataset returned it correctly.
+# The fix mirrors the latent SmolVLA package's `_make_batch_to_transition_with_latent_keys`.
+# Gate OFF must keep the DEFAULT pipeline, so the control path is untouched.
+from lerobot_policy_lam_plain.processor_lam import make_lam_plain_pre_post_processors
+
+raw = make_batch(bs=2)
+raw = {k: v for k, v in raw.items()}
+
+pre_on, _ = make_lam_plain_pre_post_processors(config_on)
+out_on = pre_on(dict(raw))
+assert "flow_labels.raft_dt5" in out_on, "flow column dropped by the gate-ON preprocessor"
+assert "flow_labels.raft_dt5_is_valid" in out_on, "validity column dropped by the gate-ON preprocessor"
+
+_, cfg_off = None, LAMConfig(**SMALL)
+pre_off, _ = make_lam_plain_pre_post_processors(cfg_off)
+out_off = pre_off(dict(raw))
+assert "flow_labels.raft_dt5" not in out_off, (
+    "gate-OFF preprocessor preserved flow keys — the control path must use the DEFAULT pipeline"
+)
+print("[10] OK flow columns survive the gate-ON preprocessor; gate-OFF keeps the default pipeline")
+
 print("ALL_FLOW_DECODER_TESTS_PASSED")
