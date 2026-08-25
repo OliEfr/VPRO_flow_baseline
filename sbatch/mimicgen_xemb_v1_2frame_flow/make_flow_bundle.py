@@ -58,7 +58,12 @@ def main() -> None:
     cfg["policy"]["use_flow_decoder"] = True
     cfg["policy"]["flow_label_key"] = "flow_labels.raft_dt5"
     cfg["policy"]["flow_norm_scale"] = args.flow_norm_scale
-    cfg["policy"]["flow_diagnostics"] = False
+    # ON for the real run, not just calibration. Our d_flow also reads the detached first-frame
+    # context, so it can fit flow from context alone and leave the 8-d latent untouched; FLOW_DIAG's
+    # g_flow = |dL_flow/dz| is the only thing that distinguishes "flow supervision did not help"
+    # from "flow supervision never reached the latent". Comparability-neutral: the key is inside
+    # ALLOWED_POLICY_KEYS, and the diagnostic never writes into .grad.
+    cfg["policy"]["flow_diagnostics"] = True
     out_cfg = args.out_dir / "mimicgen_lam_flow_train_config.json"
     out_cfg.write_text(json.dumps(cfg, indent=4) + "\n")
 

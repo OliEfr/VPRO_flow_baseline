@@ -44,7 +44,10 @@
 set -euo pipefail
 VIEW=flow
 LAM_JOB=${LAM_JOB:?set LAM_JOB=<teacher jobid>}
-CKPT=${CKPT:-100000}
+# 070000, following the teacher's STEPS=70000 -- and arm A, whose labels were exported from
+# 43611696 @070000. The 100000 here was inherited from the LIBERO-plus donor along with the
+# teacher's STEPS; exporting from a different step than the comparator is a second lever.
+CKPT=${CKPT:-70000}
 BATCH_SIZE=${BATCH_SIZE:-128}
 WORKERS=${WORKERS:-8}
 CACHE_SIZE=${CACHE_SIZE:-20}

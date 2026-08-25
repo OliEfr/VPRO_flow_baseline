@@ -71,7 +71,17 @@ set -euo pipefail
 RUN_SET=mimicgen_xemb_v1_2frame_flow
 VIEW=flow
 SEED=${SEED:-1000}
-STEPS=100000
+# 70000, NOT the 100000 this file's donor (libero_plus_xemb_v1_n2_clam7d/train_lam_clam7d.sh, and
+# every other LIBERO-plus n2 teacher) uses. The comparator -- arm A's teacher 43611696 -- trained
+# 70k and was exported @070000; the MimicGen family is a 70k family. Inheriting 100000 moves TWO
+# levers besides flow: (a) 43% more gradient steps, and (b) a different LR at EVERY step, because
+# lerobot auto-rescales the cosine to num_training_steps whenever steps < scheduler_decay_steps
+# (200000 here) -- see lerobot/optim/schedulers.py. At step 70k a 70k run sits on the 1e-6 decay
+# floor; a 100k run sits at 2.14e-5, ~21x higher. Both would flatter the flow arm for free.
+# `steps` is a CLI argument and is NOT a key in train_config.json, so EQUIVALENCE -- which diffs
+# raw["policy"] -- is STRUCTURALLY BLIND to it. That is why SCHEDULE_CHECK below asserts it
+# separately, against the shell value the launcher actually passes.
+STEPS=70000
 SAVE_FREQ=10000
 NPROC=4
 BATCH=32                      # PER RANK -> effective 128, same as arm A
@@ -91,6 +101,7 @@ EXPECT_FLOW_NORM_SCALE=1.650974
 EXPECT_MANIFEST_MD5=ef7609764363541adc7fddb16fc35c79
 EXPECT_POOL_EPISODES=10700
 EXPECT_POOL_FRAMES=3173061
+EXPECT_COMPARATOR_STEPS=70000   # arm A's teacher 43611696 (brain: mimicgen-2frame-lam-ablation-20260721)
 RESUME_FROM=${RESUME_FROM:-}
 # No default: an uncalibrated lambda is the one mistake this arm cannot absorb.
 LAMBDA=${LAMBDA:?set LAMBDA from calibrate_lambda_flow.sh (CALIB_LAMBDA_COMMIT)}
@@ -149,14 +160,16 @@ python -c "import lerobot, lerobot_policy_lam_plain as m; print('lerobot', lerob
 if [ -z "$RESUME_FROM" ]; then
 python - "$CONFIG_PATH" "$POLICY_CODE_DIR" "$EXPECT_EPISODES" "$EXPECT_ODI" "$SEED" \
          "$LAMBDA" "$EXPECT_CAMERA" "$EXPECT_FLOW_KEY" "$EXPECT_FLOW_NORM_SCALE" \
-         "$FLOW_POOL_ROOT" "$EXPECT_MANIFEST_MD5" "$EXPECT_POOL_EPISODES" "$EXPECT_POOL_FRAMES" <<'PYEOF'
-import hashlib, json, sys
+         "$FLOW_POOL_ROOT" "$EXPECT_MANIFEST_MD5" "$EXPECT_POOL_EPISODES" "$EXPECT_POOL_FRAMES" \
+         "$STEPS" "$EXPECT_COMPARATOR_STEPS" <<'PYEOF'
+import hashlib, json, math, sys
 from pathlib import Path
 import lerobot_policy_lam_plain as pkg
 from lerobot_policy_lam_plain.configuration_lam import LAMConfig
 
 (cfg_path, code_dir, exp_eps, exp_odi, seed, lam, exp_cam, exp_flow_key,
- exp_scale, flow_pool, exp_manifest_md5, exp_pool_eps, exp_pool_frames) = sys.argv[1:14]
+ exp_scale, flow_pool, exp_manifest_md5, exp_pool_eps, exp_pool_frames,
+ steps, exp_steps) = sys.argv[1:16]
 
 # --- SNAPSHOT_CHECK ---------------------------------------------------------------------
 loaded = Path(pkg.__file__).resolve()
@@ -165,7 +178,19 @@ assert str(loaded).startswith(str(expected_root)), f"SNAPSHOT_CHECK_FAIL loaded 
 print(f"SNAPSHOT_CHECK_OK {loaded}")
 
 raw = json.load(open(cfg_path))
-cfg = LAMConfig(**{k: v for k, v in raw["policy"].items() if k in LAMConfig.__dataclass_fields__})
+policy_kwargs = {k: v for k, v in raw["policy"].items() if k in LAMConfig.__dataclass_fields__}
+# flow_decoder_weight is DELIBERATELY absent from the config JSON: the CLI is its only source, so
+# dropping --policy.flow_decoder_weight fails closed at train time instead of silently training on
+# a stale committed lambda. But LAMConfig.__post_init__ rejects weight<=0 while the gate is on, so
+# constructing from the JSON alone raises ValueError and NOT ONE of the checks below ever prints.
+# (That is exactly what happened: every assertion in this block was dead code. The launcher was
+# fine -- draccus merges the CLI value before __post_init__ -- which is what hid it.) Inject the
+# same lambda the launcher will pass, so the guard validates the REAL configuration.
+assert "flow_decoder_weight" not in raw["policy"], (
+    "CONFIG_FAIL flow_decoder_weight must not be committed to the config JSON -- the CLI is its "
+    "only source (make_flow_bundle.py never writes it)")
+policy_kwargs["flow_decoder_weight"] = float(lam)
+cfg = LAMConfig(**policy_kwargs)
 
 # --- WINDOW_CHECK -----------------------------------------------------------------------
 odi = cfg.observation_delta_indices
@@ -180,6 +205,21 @@ assert raw["dataset"]["video_keys_to_load"] == cams, "CAMERA_CHECK_FAIL video_ke
 assert cfg.dual_view_augmentation is False, "CAMERA_CHECK_FAIL dual_view_aug should be off"
 print(f"CAMERA_CHECK_OK single view: {cams}")
 
+# --- SCHEDULE_CHECK: `steps` is a CLI arg, not a config key, so EQUIVALENCE below is blind to
+# --- it. Two arms trained for different step counts are not one-lever comparable, and with
+# --- lerobot's cosine auto-rescale a step-count change silently changes the LR at every step.
+assert int(steps) == int(exp_steps), (
+    f"SCHEDULE_CHECK_FAIL steps={steps} != comparator {exp_steps} (arm A's teacher 43611696). "
+    f"This is a SECOND moved lever: more gradient steps AND -- because lerobot rescales the "
+    f"cosine to num_training_steps when steps < scheduler_decay_steps -- a different learning "
+    f"rate at every step. Flow supervision would no longer be the only difference.")
+_decay_cfg = cfg.scheduler_decay_steps
+_decay_eff = min(int(steps), _decay_cfg)
+_alpha = cfg.scheduler_decay_lr / cfg.optimizer_lr
+_lr_end = cfg.optimizer_lr * ((1 - _alpha) * 0.5 * (1 + math.cos(math.pi * min(int(steps), _decay_eff) / _decay_eff)) + _alpha)
+print(f"SCHEDULE_CHECK_OK steps={steps} (== arm A) | cosine decay {_decay_cfg} -> {_decay_eff} "
+      f"(lerobot auto-rescale) | lr(peak)={cfg.optimizer_lr:.3e} lr(final)={_lr_end:.3e}")
+
 # --- BUDGET_CHECK -----------------------------------------------------------------------
 eps = raw["dataset"]["episodes"]
 assert len(eps) == int(exp_eps), f"BUDGET_CHECK_FAIL {len(eps)} != {exp_eps}"
@@ -191,8 +231,21 @@ assert cfg.use_flow_decoder is True, "FLOW_CHECK_FAIL use_flow_decoder is off"
 assert cfg.flow_label_key == exp_flow_key, f"FLOW_CHECK_FAIL flow_label_key={cfg.flow_label_key!r}"
 assert f"{cfg.flow_norm_scale:.6f}" == f"{float(exp_scale):.6f}", (
     f"FLOW_CHECK_FAIL flow_norm_scale={cfg.flow_norm_scale} != {exp_scale} (from the manifest)")
-assert cfg.flow_diagnostics is False, "FLOW_CHECK_FAIL diagnostics should be OFF for a real run"
-print(f"FLOW_CHECK_OK key={cfg.flow_label_key} norm_scale={cfg.flow_norm_scale:.6f} diagnostics=off")
+# Diagnostics stay ON for the real run. Our d_flow reads the DETACHED first-frame context as
+# well as z (divergence 1 in the header), so the flow head CAN fit a lot of the target from
+# context alone and leave the 8-d latent almost untouched. If that happens the arm is arm A
+# wearing a flow decoder, and a null SR result is indistinguishable from "the objective never
+# reached the latent" -- after ~53 GPU-h. FLOW_DIAG's g_flow = |dL_flow/dz| is the only
+# instrument that separates those two, and it is comparability-neutral: flow_diagnostics is
+# inside the EQUIVALENCE allowed set, it writes no gradient into .grad (torch.autograd.grad
+# returns, never accumulates), and it fires on rank 0 every 50 steps only.
+assert cfg.flow_diagnostics is True, (
+    "FLOW_CHECK_FAIL diagnostics are OFF -- then nothing measures whether the flow objective "
+    "reaches the shared latent, and a null result cannot be told apart from a decoder that "
+    "solved flow from the detached context alone")
+print(f"FLOW_CHECK_OK key={cfg.flow_label_key} norm_scale={cfg.flow_norm_scale:.6f} "
+      f"diagnostics=on (FLOW_DIAG g_flow=|dL_flow/dz| every 50 steps; if it collapses toward 0 "
+      f"the latent is not being supervised)")
 
 # --- LAMBDA_CHECK: fail closed on LAOF's implicit 1.0. Their unweighted sum is calibrated to
 # --- THEIR target scales (masked, mostly-black, [-0.5,0.5] images); ours is raw (u,v)/RMS.
@@ -201,7 +254,8 @@ assert lam_f > 0, f"LAMBDA_CHECK_FAIL lambda={lam_f}"
 assert lam_f < 1.0, (f"LAMBDA_CHECK_FAIL lambda={lam_f} -- LAOF's code carries no weight at all "
                      f"(1.0/1.0) against a differently-normalized target; at 1.0 here flow would "
                      f"swamp reconstruction. Use CALIB_LAMBDA_COMMIT.")
-print(f"LAMBDA_CHECK_OK lambda={lam_f} (config placeholder {cfg.flow_decoder_weight} is overridden by CLI)")
+print(f"LAMBDA_CHECK_OK lambda={lam_f} (absent from the config JSON by design; injected here and "
+      f"passed to the launcher as --policy.flow_decoder_weight)")
 
 # --- FLOW_ARTIFACT_CHECK: the data half of the arm. Pool identity, feature schema, and the
 # --- manifest md5 that pins WHICH flow bytes these are.

@@ -97,11 +97,14 @@ training. Recorded here because it is the arm's central scientific caveat, not a
 ### 1. λ calibration — `calibrate_lambda_flow.sh`
 job: — · wall: — · `CALIB_LAMBDA_SUGGESTED`: — · **`CALIB_LAMBDA_COMMIT`**: — (= suggested/10)
 
-### 2. Teacher — `train_lam_flow.sh`  (4 GPU × bs32 = eff 128, seed 1000, 100k, `-t 12:00:00`)
+### 2. Teacher — `train_lam_flow.sh`  (4 GPU × bs32 = eff 128, seed 1000, **70k** = arm A, `-t 12:00:00`)
 job: — · wall: — (arm A 4:28:35; +22% decoder measured locally ⇒ ~5h30m) · MaxRSS: — (CLAM teacher
 measured 113.8 GiB of 488) · final `latent_std`: — · `flow_loss` vs `flow_loss_baseline` @20k: —
+`FLOW_DIAG` `g_flow`=|∂L_flow/∂z| @20k: — · @70k: — (if it decays toward 0 the flow head is
+solving the target from the detached context and the latent is NOT being supervised — that
+reading, not the SR, is what makes a null interpretable)
 
-### 3. Export — `label_export_2f_flow.sh` (1 GPU, reads the **original** frontside pool)
+### 3. Export — `label_export_2f_flow.sh` (1 GPU, **ckpt 070000** = arm A, reads the **original** frontside pool)
 job: — · wall: — (arm A 1:55:44) · `SHAPE_CHECK` `[1,8]`: — · pool 10,700/3,173,061: —
 
 ### 4. Probe — `probe_2f_flow.sh` (gate 0.30, `VALID_ROW_CHECK` 3,119,561)

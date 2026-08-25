@@ -142,49 +142,138 @@ else
 fi
 echo
 
+echo "=============== guard blocks: EXECUTED, not skipped ==============="
+# WHY THIS NOW RUNS LOCALLY. This section used to SKIP whenever LOCAL=1 -- which is every run on
+# st-07, the only machine where the bundle is ever checked before submission. So not one of the
+# ~40 assertions inside train_lam_flow.sh / calibrate_lambda_flow.sh had EVER executed. And they
+# were not merely unrun, they were DEAD: LAMConfig(**raw["policy"]) raised ValueError on the
+# deliberately-absent flow_decoder_weight before the first check could print, so the CAMERA check
+# -- the one whose stale LIBERO literal burned 5 h of queue on the CLAM arm -- could not have
+# fired even on the cluster. `bash -n` passes on dead code. grep passes on dead code. Only
+# running it finds this.
+# Almost nothing in those blocks actually needs the cluster: the config and the reference are in
+# this bundle, the package is in this repo, and the flow pool is on this workstation. So rewrite
+# the cluster paths to their st-07 equivalents and stub the launcher. LOCAL=0 on a login node
+# runs the SAME blocks against the deployed paths and is still required before submission.
+DRY_LAMBDA=${DRY_LAMBDA:-5e-4}
+CLUSTER_VARS='^(WD|SCRATCH|LEROBOT_CODE_DIR|POLICY_CODE_DIR|SCRIPT_DIR|FLOW_POOL_ROOT)='
+GUARDS_RUNNABLE=1
+
 if [ "$LOCAL" = "1" ]; then
-  echo "=============== cluster guard blocks ==============="
-  skip "SNAPSHOT/FLOW_ARTIFACT/LABELER_MD5/GATE blocks need \$WD and \$SCRATCH; re-run with LOCAL=0 on a login node"
-  echo
+  T=$(mktemp -d "${TMPDIR:-/tmp}/mgflow_dry.XXXXXX")
+  LOCAL_LEROBOT=${LOCAL_LEROBOT:-/home/admin_07/project_repos/lerobot}
+  LOCAL_FLOW_POOL=${LOCAL_FLOW_POOL:-/home/admin_07/project_repos/vpro_mimicgen_eval/datasets/lerobot_pooled/mimicgen_allemb_frontside_flowraft32}
+  if [ -z "$FP_PY" ] || ! "$FP_PY" -c "import lerobot" >/dev/null 2>&1; then
+    skip "no interpreter with lerobot (set FP_PY=<python>); guard blocks NOT executed"; GUARDS_RUNNABLE=0
+  elif [ ! -d "$LOCAL_LEROBOT/src" ]; then
+    skip "no local lerobot at $LOCAL_LEROBOT (set LOCAL_LEROBOT=); guard blocks NOT executed"; GUARDS_RUNNABLE=0
+  elif [ ! -f "$LOCAL_FLOW_POOL/flow_manifest.json" ]; then
+    skip "no local flow pool at $LOCAL_FLOW_POOL (set LOCAL_FLOW_POOL=); guard blocks NOT executed"; GUARDS_RUNNABLE=0
+  else
+    echo "  local mode: package=$REPO_ROOT  pool=$LOCAL_FLOW_POOL"
+  fi
 else
   T=/gpfs/scratch/ehpc637/oliver_hausdorfer/tmp/mgflow_dry
   mkdir -p "$T"
-  DRY_LAMBDA=${DRY_LAMBDA:-5e-4}
-  for name in calibrate_lambda_flow.sh train_lam_flow.sh; do
-    echo "=============== DRY RUN: $name ==============="
-    sed -e 's|^"\$ENV_DIR/bin/accelerate" launch.*|echo GUARDS_REACHED_LAUNCHER; exit 0|' \
-        "$D/$name" > "$T/$name"
-    sed -i -e '/^  -m lerobot\.scripts\.lerobot_train/d' -e '/^  --config_path=/d' \
-           -e '/^  --policy\./d' -e '/^  --job_name=/d' -e '/^  --seed=/d' \
-           -e '/^  --save_checkpoint=/d' -e '/^  --wandb\./d' "$T/$name"
-    chmod +x "$T/$name"
-    SLURM_JOB_ID=999999 LAMBDA="$DRY_LAMBDA" bash "$T/$name" 2>&1 | sed 's/^/  /' | tail -30
-    SLURM_JOB_ID=999999 LAMBDA="$DRY_LAMBDA" bash "$T/$name" >/dev/null 2>&1
-    if [ $? -eq 0 ]; then ok "GUARDS_PASSED ($name)"; else bad "GUARDS_FAILED ($name)"; fi
-    echo
-  done
-
-  # NEGATIVE CONTROL 3: LAMBDA=1.0 (LAOF's implicit weight against a different target scale).
-  echo "=============== NEGATIVE: LAMBDA=1.0 must be rejected ==============="
-  SLURM_JOB_ID=999999 LAMBDA=1.0 bash "$T/train_lam_flow.sh" >"$T/neg1.log" 2>&1
-  if [ $? -ne 0 ] && grep -q LAMBDA_CHECK_FAIL "$T/neg1.log"; then
-    ok "NEGATIVE lambda=1.0 rejected by LAMBDA_CHECK"
-  else
-    bad "NEGATIVE lambda=1.0 was NOT rejected"; tail -5 "$T/neg1.log" | sed 's/^/  /'
-  fi
-  echo
-
-  # NEGATIVE CONTROL 4: LAMBDA unset must be rejected before anything else runs.
-  echo "=============== NEGATIVE: LAMBDA unset must be rejected ==============="
-  SLURM_JOB_ID=999999 bash "$T/train_lam_flow.sh" >"$T/neg2.log" 2>&1
-  if [ $? -ne 0 ] && grep -qi "LAMBDA" "$T/neg2.log"; then
-    ok "NEGATIVE unset lambda rejected"
-  else
-    bad "NEGATIVE unset lambda was NOT rejected"
-  fi
-  echo
-  rm -rf "$T"
 fi
+
+GUARD_ENV=(SLURM_JOB_ID=999999)
+[ "$LOCAL" = "1" ] && [ -n "$FP_PY" ] && GUARD_ENV+=(PATH="$(dirname "$FP_PY"):$PATH")
+
+# Stub the launcher; locally, repoint the cluster paths. The guard bodies themselves are NEVER
+# edited -- what runs here is the same code the scheduler will run.
+localize() {
+  local src="$D/$1" dst="$T/$1"
+  sed -e 's|^"\$ENV_DIR/bin/accelerate" launch.*|echo GUARDS_REACHED_LAUNCHER; exit 0|' "$src" > "$dst"
+  sed -i -e '/^  -m lerobot\.scripts\.lerobot_train/d' -e '/^  --config_path=/d' \
+         -e '/^  --policy\./d' -e '/^  --job_name=/d' -e '/^  --seed=/d' \
+         -e '/^  --save_checkpoint=/d' -e '/^  --wandb\./d' "$dst"
+  if [ "$LOCAL" = "1" ]; then
+    sed -i -e 's|^module load .*|: # module load (local dry run)|' \
+           -e 's|^set +u; source .*|: # env activate (local dry run)|' \
+           -e "s|^WD=/gpfs/.*|WD=$T/wd|" \
+           -e "s|^SCRATCH=/gpfs/.*|SCRATCH=$T/scratch|" \
+           -e "s|^LEROBOT_CODE_DIR=.*|LEROBOT_CODE_DIR=$LOCAL_LEROBOT|" \
+           -e "s|^POLICY_CODE_DIR=.*|POLICY_CODE_DIR=$REPO_ROOT|" \
+           -e "s|^SCRIPT_DIR=.*|SCRIPT_DIR=$D|" \
+           -e "s|^FLOW_POOL_ROOT=.*|FLOW_POOL_ROOT=$LOCAL_FLOW_POOL|" "$dst"
+    # A rename that makes one of those rules stop matching would send the run at /gpfs and fail
+    # with a confusing error. Fail with a clear one instead.
+    if grep -qE "$CLUSTER_VARS.*gpfs" "$dst"; then
+      bad "localize(): a cluster path in $1 was not rewritten -- the sed rules have drifted"
+    fi
+  fi
+  chmod +x "$dst"
+}
+
+run_guard() {   # run_guard <script> [extra env / env-options...]  -> log at $T/<script>.log
+  local name=$1; shift
+  ( env "$@" "${GUARD_ENV[@]}" bash "$T/$name" ) >"$T/${name}.log" 2>&1
+}
+
+neg() {         # neg <label> <script> <expected needle> [env...]
+  local label=$1 script=$2 needle=$3; shift 3
+  if run_guard "$script" "$@"; then
+    bad "NEGATIVE $label was NOT rejected"; tail -3 "$T/${script}.log" | sed 's/^/    /'
+  elif grep -q "$needle" "$T/${script}.log"; then
+    ok "NEGATIVE $label rejected by $needle"
+  else
+    bad "NEGATIVE $label failed, but not via $needle"; tail -3 "$T/${script}.log" | sed 's/^/    /'
+  fi
+}
+
+if [ "$GUARDS_RUNNABLE" = "1" ]; then
+  for name in calibrate_lambda_flow.sh train_lam_flow.sh; do
+    echo
+    echo "--------------- $name ---------------"
+    localize "$name"
+    if [ "$name" = "train_lam_flow.sh" ]; then
+      run_guard "$name" LAMBDA="$DRY_LAMBDA"
+    else
+      run_guard "$name" -u LAMBDA          # exercise the script's own LAMBDA default
+    fi
+    st=$?
+    grep -E "_OK |_CHECK_OK|GUARDS_REACHED_LAUNCHER|Error|error|FAIL" "$T/${name}.log" | sed 's/^/  /'
+    if [ $st -eq 0 ] && grep -q GUARDS_REACHED_LAUNCHER "$T/${name}.log"; then
+      ok "every guard in $name executed and passed"
+    else
+      bad "GUARDS_FAILED ($name)"; tail -15 "$T/${name}.log" | sed 's/^/    /'
+    fi
+  done
+  echo
+
+  # --- doctored bundles for the negative controls. Each moves exactly one thing. --------------
+  mk_bad_cfg() {   # mk_bad_cfg <dir> <python-expr mutating cfg>
+    mkdir -p "$T/$1"
+    cp "$D/arm_a_reference_train_config.json" "$T/$1/"
+    "$FP_PY" - "$D/mimicgen_lam_flow_train_config.json" "$T/$1/mimicgen_lam_flow_train_config.json" "$2" <<'PY'
+import json, sys
+cfg = json.load(open(sys.argv[1]))
+exec(sys.argv[3])
+json.dump(cfg, open(sys.argv[2], "w"), indent=4)
+PY
+    sed "s|^SCRIPT_DIR=.*|SCRIPT_DIR=$T/$1|" "$T/train_lam_flow.sh" > "$T/train_lam_flow_$1.sh"
+  }
+
+  echo "=============== NEGATIVE CONTROLS (the guards must reject these) ==============="
+  neg "lambda=1.0 (LAOF's implicit unweighted sum)" train_lam_flow.sh LAMBDA_CHECK_FAIL LAMBDA=1.0
+  neg "lambda unset" train_lam_flow.sh LAMBDA -u LAMBDA
+
+  # The exact bug this section was blind to: a step count that does not match the comparator.
+  sed 's|^STEPS=70000|STEPS=100000|' "$T/train_lam_flow.sh" > "$T/train_lam_flow_steps.sh"
+  neg "STEPS=100000 (donor's value, not the comparator's)" train_lam_flow_steps.sh \
+      SCHEDULE_CHECK_FAIL LAMBDA="$DRY_LAMBDA"
+
+  mk_bad_cfg nodiag 'cfg["policy"]["flow_diagnostics"] = False'
+  neg "flow_diagnostics off (no |dL_flow/dz| instrument)" train_lam_flow_nodiag.sh \
+      FLOW_CHECK_FAIL LAMBDA="$DRY_LAMBDA"
+
+  mk_bad_cfg cfglam 'cfg["policy"]["flow_decoder_weight"] = 0.001'
+  neg "lambda committed into the config JSON" train_lam_flow_cfglam.sh \
+      CONFIG_FAIL LAMBDA="$DRY_LAMBDA"
+  echo
+fi
+rm -rf "$T"
 
 if [ "$SENTINELS_PRESENT" = "1" ]; then
   echo "DRYRUN_INCOMPLETE_BY_DESIGN — checks that could run passed (rc=$rc); FILL_ME sentinels remain."

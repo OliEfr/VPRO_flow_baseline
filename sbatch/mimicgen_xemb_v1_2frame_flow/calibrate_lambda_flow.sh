@@ -108,13 +108,13 @@ python -c "import lerobot, lerobot_policy_lam_plain as m; print('lerobot', lerob
 # --- GUARDS (same constants as the teacher; a lambda measured against the wrong window, camera
 # --- or target scale is a number for a different arm) ---
 python - "$CONFIG_PATH" "$POLICY_CODE_DIR" "$EXPECT_EPISODES" "$EXPECT_ODI" "$EXPECT_CAMERA" \
-         "$EXPECT_FLOW_KEY" "$EXPECT_FLOW_NORM_SCALE" <<'PYEOF'
+         "$EXPECT_FLOW_KEY" "$EXPECT_FLOW_NORM_SCALE" "$LAMBDA" <<'PYEOF'
 import json, sys
 from pathlib import Path
 import lerobot_policy_lam_plain as pkg
 from lerobot_policy_lam_plain.configuration_lam import LAMConfig
 
-cfg_path, code_dir, exp_eps, exp_odi, exp_cam, exp_flow_key, exp_scale = sys.argv[1:8]
+cfg_path, code_dir, exp_eps, exp_odi, exp_cam, exp_flow_key, exp_scale, lam = sys.argv[1:9]
 
 loaded = Path(pkg.__file__).resolve()
 expected_root = Path(code_dir).resolve()
@@ -122,7 +122,14 @@ assert str(loaded).startswith(str(expected_root)), f"SNAPSHOT_CHECK_FAIL loaded 
 print(f"SNAPSHOT_CHECK_OK {loaded}")
 
 raw = json.load(open(cfg_path))
-cfg = LAMConfig(**{k: v for k, v in raw["policy"].items() if k in LAMConfig.__dataclass_fields__})
+# See train_lam_flow.sh: flow_decoder_weight is never committed to the config JSON, and
+# __post_init__ rejects weight<=0 while the gate is on -- so constructing from the JSON alone
+# raises before a single check prints, silently disarming this whole block. Inject the lambda
+# this job will run with. (Here it is only a placeholder: the gradient-norm RATIO the
+# calibration measures is lambda-independent by construction.)
+policy_kwargs = {k: v for k, v in raw["policy"].items() if k in LAMConfig.__dataclass_fields__}
+policy_kwargs["flow_decoder_weight"] = float(lam)
+cfg = LAMConfig(**policy_kwargs)
 
 odi = cfg.observation_delta_indices
 assert odi == json.loads(exp_odi), f"WINDOW_CHECK_FAIL got {odi}"
@@ -145,7 +152,7 @@ assert f"{cfg.flow_norm_scale:.6f}" == f"{float(exp_scale):.6f}", (
     f"FLOW_CHECK_FAIL flow_norm_scale={cfg.flow_norm_scale} != {exp_scale} -- calibrating against "
     f"a different target scale hands the teacher a lambda for a different objective")
 print(f"FLOW_CHECK_OK key={cfg.flow_label_key} norm_scale={cfg.flow_norm_scale:.6f} "
-      f"(diagnostics forced ON by CLI for this job only)")
+      f"(config diagnostics={cfg.flow_diagnostics}; this job also forces them on via CLI)")
 PYEOF
 
 "$ENV_DIR/bin/accelerate" launch --multi_gpu --num_processes "$NPROC" --mixed_precision bf16 \

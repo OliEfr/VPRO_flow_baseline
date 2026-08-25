@@ -269,4 +269,59 @@ assert "flow_labels.raft_dt5" not in out_off, (
 )
 print("[10] OK flow columns survive the gate-ON preprocessor; gate-OFF keeps the default pipeline")
 
+# [11] the FLOW_DIAG instrument is UPDATE-NEUTRAL, and it actually fires.
+# train_lam_flow.sh now asserts flow_diagnostics is ON for the real 70k-step run: our d_flow also
+# reads the detached first-frame context, so it could fit the flow target from context alone and
+# leave the 8-d latent untouched — and then a null SR result would be indistinguishable from "the
+# objective never reached the latent". g_flow = |dL_flow/dz| is the instrument that separates them.
+# Turning it on for ~5.5 h x 4 GPUs is only safe if it perturbs nothing: torch.autograd.grad
+# RETURNS gradients and never accumulates into .grad, and the diagnostic draws no RNG. That is an
+# argument; this is the measurement. Both halves matter — without the "it fired" half, neutrality
+# would hold vacuously.
+import contextlib
+import io
+import re
+
+
+def _one_step(diagnostics):
+    policy, _ = make({**SMALL, **FLOW_ON, "flow_diagnostics": diagnostics})
+    policy.train()
+    # FLOW_DIAG fires on step % 50 == 0, and `step` is `_train_step + 1` where _train_step counts
+    # OPTIMIZER steps (bumped by lerobot via update(), not by forward). Park the counter so this
+    # single forward lands exactly on a diagnostic step; both arms get the same counter, so the
+    # comparison stays like-for-like.
+    policy._train_step = 49
+    opt = torch.optim.SGD(policy.parameters(), lr=0.1)
+    torch.manual_seed(99)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        loss, _ = policy.forward(make_batch(bs=2, seed=4242))
+        loss.backward()
+        opt.step()
+    return loss.item(), {n: q.detach().clone() for n, q in policy.named_parameters()}, buf.getvalue()
+
+
+loss_off, params_off, log_off = _one_step(False)
+loss_on, params_on, log_on = _one_step(True)
+
+assert "FLOW_DIAG" not in log_off, "diagnostics emitted a line while switched OFF"
+m = re.search(r"FLOW_DIAG step=(\d+) g_recon=(\S+) g_flow=(\S+) lambda_balanced=(\S+)", log_on)
+assert m, f"diagnostics did NOT fire with flow_diagnostics=True; captured: {log_on[:200]!r}"
+g_recon, g_flow = float(m.group(2)), float(m.group(3))
+assert g_flow > 0.0, f"g_flow={g_flow} — the flow objective reached the latent with ZERO gradient"
+
+assert loss_on == loss_off, f"diagnostics changed the loss: {loss_on!r} vs {loss_off!r}"
+# torch.equal, not a max-abs-delta: it is exact, and it is defined on the zero-element
+# parameter tensors this model carries (max() is not).
+mismatched = [n for n in params_off if not torch.equal(params_on[n], params_off[n])]
+assert not mismatched, (
+    f"diagnostics perturbed {len(mismatched)} param tensors after a full optimizer step, "
+    f"e.g. {mismatched[:3]}"
+)
+print(
+    f"[11] OK FLOW_DIAG fired (g_recon={g_recon:.3e} g_flow={g_flow:.3e}, so the flow objective "
+    f"does reach the latent) and is update-neutral: identical loss and all {len(params_off)} "
+    f"param tensors bit-identical after a full optimizer step"
+)
+
 print("ALL_FLOW_DECODER_TESTS_PASSED")

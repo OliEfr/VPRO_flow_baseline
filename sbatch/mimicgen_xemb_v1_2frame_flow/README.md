@@ -40,8 +40,8 @@ evaluates on the same split (`utils/utils.py:1095-1168`).
 
 ```
 1. calibrate_lambda_flow.sh      4 GPU, 2k steps, ~40 min   -> CALIB_LAMBDA_COMMIT
-2. train_lam_flow.sh             4 GPU x bs32, 100k, ~5h30m -> teacher            [needs LAMBDA]
-3. label_export_2f_flow.sh       1 GPU, ~2 h                -> frontside labels   [needs LAM_JOB]
+2. train_lam_flow.sh             4 GPU x bs32, 70k, ~5h30m  -> teacher            [needs LAMBDA]
+3. label_export_2f_flow.sh       1 GPU, ~2 h  (ckpt 070000) -> frontside labels   [needs LAM_JOB]
 4. probe_2f_flow.sh              1 GPU, ~2 min              -> gate R² + datapoint
    *** A HUMAN READS THE PROBE BEFORE STAGE 5. ***
 5. graft_2f_flow.sh              CPU -c 20, ~20 min         -> default-pool labels
@@ -49,6 +49,13 @@ evaluates on the same split (`utils/utils.py:1095-1168`).
    + on TWO login nodes: setsid nohup bash cancel_at_80k.sh <jobid> &
 7. (st-07) eval/runners/run_flow_2f_autoeval.sh  — PANDA10 40k/60k/80k, ~5 h
 ```
+
+**Step count.** The teacher is **70k**, matching the comparator (arm A's `43611696`, exported
+@070000), *not* the 100k this bundle's LIBERO-plus donor uses. `steps` is a CLI argument and is
+absent from `train_config.json`, so the EQUIVALENCE guard cannot see it; `SCHEDULE_CHECK` asserts
+it separately. It is two levers, not one — more gradient steps, and (because lerobot rescales the
+cosine to `num_training_steps`) a different LR at every step: at 70k a 70k run is on the 1e-6
+floor, a 100k run is at 2.14e-5.
 
 **Dependency policy.** 4→5→6 may be chained with `--dependency=afterok:<jobid>`. **3→4 must not
 be**: the probe number is read by a human before ~30 GPU-h of policy is committed. Stage 5 also
