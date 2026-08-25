@@ -30,3 +30,10 @@ divergences_from_reference=(recorded in the brain page mimicgen-flow-baseline)
 # Snapshot rule: deploy as $WD/code/lerobot_policy_lam_plain_flow_<shortcommit>_<YYYYMMDD>,
 # where <shortcommit> is the last commit touching src/ (check: git diff <commit> -- src/ is
 # empty). Cut a NEW snapshot if src/ changes.
+
+[deployed] 2026-08-25
+snapshot=/gpfs/projects/ehpc637/oliver_hausdoerfer/code/lerobot_policy_lam_plain_flow_c895cae_20260825
+commit=c895cae (last commit touching src/; `git diff c895cae -- src/` empty at deploy time)
+bundle=/gpfs/projects/ehpc637/oliver_hausdoerfer/sbatch/mimicgen_xemb_v1_2frame_flow
+pool=/gpfs/scratch/ehpc637/oliver_hausdorfer/cache/huggingface/lerobot/mimicgen_allemb_frontside_flowraft32
+verified_on_cluster=tests/forward_fingerprint.py gate-off == 6.261017322540e-01 / 99306

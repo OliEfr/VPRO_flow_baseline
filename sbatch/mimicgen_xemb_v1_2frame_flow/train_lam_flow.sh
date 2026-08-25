@@ -101,8 +101,10 @@ EXPECT_FLOW_KEY=flow_labels.raft_dt5
 # precompute: flow_rms over all 3,119,561 valid rows, and the md5 of the manifest that records
 # which flow bytes those are. They are asserted against the deployed pool at run time, so a pool
 # rebuilt with different settings cannot silently train this arm.
-# (The remaining FILL_ME is FLOW_CODE_STEM below: it can only be filled at deployment, when the
-# snapshot dir name exists. dryrun_guards.sh refuses while any sentinel remains.)
+# FLOW_CODE_STEM was filled at deployment on 2026-08-25: the snapshot is
+# lerobot_policy_lam_plain_flow_c895cae_20260825 (c895cae = the last commit touching src/).
+# SNAPSHOT_CHECK asserts at run time that the package actually loaded from there, so this is a
+# default, not a trusted claim. Override with FLOW_CODE_STEM=... to point at a different tree.
 EXPECT_FLOW_NORM_SCALE=1.650974
 EXPECT_MANIFEST_MD5=ef7609764363541adc7fddb16fc35c79
 EXPECT_POOL_EPISODES=10700
@@ -117,7 +119,7 @@ WD=/gpfs/projects/ehpc637/oliver_hausdoerfer
 SCRATCH=/gpfs/scratch/ehpc637/oliver_hausdorfer
 CODE_DIR=$WD/code
 LEROBOT_CODE_DIR=$CODE_DIR/lerobot_fork_6ca5209c_20260626
-POLICY_CODE_DIR=$CODE_DIR/${FLOW_CODE_STEM:-lerobot_policy_lam_plain_flow_FILL_ME_SNAPSHOT}
+POLICY_CODE_DIR=$CODE_DIR/${FLOW_CODE_STEM:-lerobot_policy_lam_plain_flow_c895cae_20260825}
 SCRIPT_DIR=$WD/sbatch/$RUN_SET
 CONFIG_PATH=$SCRIPT_DIR/mimicgen_lam_flow_train_config.json
 FLOW_POOL_ROOT=$SCRATCH/cache/huggingface/lerobot/mimicgen_allemb_frontside_flowraft32
