@@ -56,7 +56,7 @@ WD=/gpfs/projects/ehpc637/oliver_hausdoerfer
 CODE_DIR=$WD/code
 LEROBOT_CODE_DIR=$CODE_DIR/lerobot_fork_6ca5209c_20260626
 POLICY_CODE_DIR=$CODE_DIR/lerobot_policy_latent_smolvla_ea4d50d_20260626
-SCRIPT_DIR=$WD/sbatch/mimicgen_xemb_v1_2frame_flow
+SCRIPT_DIR=$WD/sbatch/mimicgen_xemb_v1_2frame_flow_zo
 SLURM_LOG_DIR=$SCRATCH/runs_lerobot/outputs/slurm
 # Arm A's own policy config, unmodified and unforked: the only per-arm input is the mix.
 CONFIG_PATH=$WD/sbatch/mimicgen_xemb_v1_2frame/latent_smolvla_mimicgen_policy_config.json

@@ -74,7 +74,7 @@
 #SBATCH -e /gpfs/scratch/ehpc637/oliver_hausdorfer/runs_lerobot/outputs/slurm/%j_%x.err
 
 set -euo pipefail
-RUN_SET=mimicgen_xemb_v1_2frame_flow
+RUN_SET=mimicgen_xemb_v1_2frame_flow_zo
 VIEW=flow
 SEED=${SEED:-1000}
 # 70000, NOT the 100000 this file's donor (libero_plus_xemb_v1_n2_clam7d/train_lam_clam7d.sh, and
@@ -102,7 +102,7 @@ EXPECT_FLOW_KEY=flow_labels.raft_dt5
 # which flow bytes those are. They are asserted against the deployed pool at run time, so a pool
 # rebuilt with different settings cannot silently train this arm.
 # FLOW_CODE_STEM was filled at deployment on 2026-08-25: the snapshot is
-# lerobot_policy_lam_plain_flow_c895cae_20260825 (c895cae = the last commit touching src/).
+# lerobot_policy_lam_plain_flow_1a4978e_20260825 (c895cae = the last commit touching src/).
 # SNAPSHOT_CHECK asserts at run time that the package actually loaded from there, so this is a
 # default, not a trusted claim. Override with FLOW_CODE_STEM=... to point at a different tree.
 EXPECT_FLOW_NORM_SCALE=1.650974
@@ -119,7 +119,7 @@ WD=/gpfs/projects/ehpc637/oliver_hausdoerfer
 SCRATCH=/gpfs/scratch/ehpc637/oliver_hausdorfer
 CODE_DIR=$WD/code
 LEROBOT_CODE_DIR=$CODE_DIR/lerobot_fork_6ca5209c_20260626
-POLICY_CODE_DIR=$CODE_DIR/${FLOW_CODE_STEM:-lerobot_policy_lam_plain_flow_c895cae_20260825}
+POLICY_CODE_DIR=$CODE_DIR/${FLOW_CODE_STEM:-lerobot_policy_lam_plain_flow_1a4978e_20260825}
 SCRIPT_DIR=$WD/sbatch/$RUN_SET
 # Stage 1 writes this; LAMBDA_CHECK compares the hand-copied LAMBDA against it (0.33x-3x band).
 CALIB_LAMBDA_FILE=${CALIB_LAMBDA_FILE:-$SCRIPT_DIR/CALIB_LAMBDA_COMMIT.txt}

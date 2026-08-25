@@ -57,7 +57,7 @@
 #SBATCH -e /gpfs/scratch/ehpc637/oliver_hausdorfer/runs_lerobot/outputs/slurm/%j_%x.err
 
 set -euo pipefail
-RUN_SET=mimicgen_xemb_v1_2frame_flow
+RUN_SET=mimicgen_xemb_v1_2frame_flow_zo
 SEED=1000
 STEPS=${STEPS:-2000}
 LAMBDA=${LAMBDA:-0.5}         # measurement is lambda-independent; < 1 so LAMBDA_CHECK semantics match
@@ -76,7 +76,7 @@ WD=/gpfs/projects/ehpc637/oliver_hausdoerfer
 SCRATCH=/gpfs/scratch/ehpc637/oliver_hausdorfer
 CODE_DIR=$WD/code
 LEROBOT_CODE_DIR=$CODE_DIR/lerobot_fork_6ca5209c_20260626
-POLICY_CODE_DIR=$CODE_DIR/${FLOW_CODE_STEM:-lerobot_policy_lam_plain_flow_c895cae_20260825}
+POLICY_CODE_DIR=$CODE_DIR/${FLOW_CODE_STEM:-lerobot_policy_lam_plain_flow_1a4978e_20260825}
 SCRIPT_DIR=$WD/sbatch/$RUN_SET
 CONFIG_PATH=$SCRIPT_DIR/mimicgen_lam_flow_train_config.json
 SLURM_LOG_DIR=$SCRATCH/runs_lerobot/outputs/slurm
