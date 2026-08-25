@@ -30,7 +30,7 @@ machines, and that is the standard this arm should meet.
 **Unit tests** — `tests/test_flow_decoder.py`, 9/9:
 1. gate-off builds no flow modules and leaves no flow keys in the `state_dict`
 2. validation fails closed on missing scale / missing λ / >1 offset / dual-view aug / two cameras
-3. gate-on shapes + `flow_loss`, `flow_loss_baseline`, `pixel_loss` metrics present
+3. gate-on shapes + `flow_loss`, `flow_loss_zero`, `flow_loss_baseline`, `pixel_loss` metrics present
 4. **exact loss identity** `loss(λ) − loss(0) == λ · flow_loss` (0.12653339 both sides at λ=0.125)
 5. grad coverage of the flow decoder **mirrors `pixel_decoder` exactly** (the frozen baseline
    itself leaves `layers.0.1.context_norm.gamma` ungradded — production DDP already tolerates
@@ -99,8 +99,9 @@ job: — · wall: — · `CALIB_LAMBDA_SUGGESTED`: — · **`CALIB_LAMBDA_COMMIT
 
 ### 2. Teacher — `train_lam_flow.sh`  (4 GPU × bs32 = eff 128, seed 1000, **70k** = arm A, `-t 12:00:00`)
 job: — · wall: — (arm A 4:28:35; +22% decoder measured locally ⇒ ~5h30m) · MaxRSS: — (CLAM teacher
-measured 113.8 GiB of 488) · final `latent_std`: — · `flow_loss` vs `flow_loss_baseline` @20k: —
-`FLOW_DIAG` `g_flow`=|∂L_flow/∂z| @20k: — · @70k: — (if it decays toward 0 the flow head is
+measured 113.8 GiB of 488) · final `latent_std`: — · `flow_loss` vs **`flow_loss_zero`** @20k: —
+(the predict-no-motion floor; `flow_loss_baseline` is the in-sample batch mean, NOT a floor)
+`FLOW_DIAG` `g_flow`=|∂L_flow/∂z| @20k: — · @70k: — · `g_cos` @20k: — · @70k: — (if it decays toward 0 the flow head is
 solving the target from the detached context and the latent is NOT being supervised — that
 reading, not the SR, is what makes a null interpretable)
 

@@ -550,13 +550,24 @@ class PlainLAMModel(nn.Module):
         flow_per_sample = rearrange(per_pair, "(b k) -> b k", b=batch_size, k=num_futures).mean(dim=1)
 
         with torch.no_grad():
-            # Predict-the-batch-mean reference: the flow loss must sit clearly below this by
-            # ~ckpt 20k or the head is not learning (static camera => the mean is a strong floor).
+            # THE floor: predict no motion at all. It is also the OPTIMAL constant here --
+            # smooth_l1 at beta=0.1 is essentially L1, whose best constant predictor is the
+            # MEDIAN, and this target's median is ~0 (83.5% of normalized components are below
+            # 0.1). Batch-size independent and not fitted to the batch, so it is the honest gate:
+            # flow_loss must sit clearly below flow_loss_zero or the head has learned nothing.
+            zero_ref = F.smooth_l1_loss(torch.zeros_like(target), target, reduction="mean", beta=0.1)
+            # Predict-the-batch-mean, kept only as a descriptor and now at the SAME beta as the
+            # loss. It was previously computed at PyTorch's default beta=1.0 while the loss used
+            # beta=0.1, so the two were in different units and the comparison meant nothing.
+            # Even at matched beta it is NOT a floor: it is fitted in-sample, and measured on the
+            # real artifact it lands 4.3% BELOW predict-zero at batch 32 but 13.4% ABOVE it at
+            # batch 128. Read it against flow_loss_zero, never as the target to beat.
             mean_target = target.mean(dim=0, keepdim=True).expand_as(target)
-            baseline = F.smooth_l1_loss(mean_target, target, reduction="mean")
+            baseline = F.smooth_l1_loss(mean_target, target, reduction="mean", beta=0.1)
 
         metrics = {
             "flow_loss": float(per_pair.mean().detach().item()),
+            "flow_loss_zero": float(zero_ref.detach().item()),
             "flow_loss_baseline": float(baseline.detach().item()),
         }
         return flow_per_sample, metrics
@@ -584,9 +595,22 @@ class PlainLAMModel(nn.Module):
         n_recon = float(g_recon.norm().detach().item())
         n_flow = float(g_flow.norm().detach().item())
         lambda_balanced = n_recon / max(n_flow, 1e-12)
+        # Magnitude balance says how LOUD the auxiliary is, never whether it pulled the latent
+        # the same way reconstruction did. Per-sample cosine at the shared latent is free here --
+        # both vectors are already materialized, no extra backward -- and it is the number that
+        # separates the three ways this arm can return a null: aligned (~+1, flow reinforces what
+        # recon already learns => little new information), orthogonal (~0, flow adds an
+        # independent direction => the interesting case), or opposed (<0, flow actively fights
+        # reconstruction). It can only be recorded DURING training; it cannot be recovered later.
+        g_cos = float(
+            F.cosine_similarity(g_recon.flatten(1), g_flow.flatten(1), dim=1).mean().detach().item()
+        )
+        # Field order is load-bearing: calibrate_lambda_flow.sh's parser and tests/test_flow_decoder.py
+        # match up to flow_loss, so new fields are APPENDED, never inserted.
         print(
             f"FLOW_DIAG step={step} g_recon={n_recon:.6e} g_flow={n_flow:.6e} "
-            f"lambda_balanced={lambda_balanced:.6e} flow_loss={float(flow_per_sample.mean().detach().item()):.6e}",
+            f"lambda_balanced={lambda_balanced:.6e} flow_loss={float(flow_per_sample.mean().detach().item()):.6e} "
+            f"g_cos={g_cos:+.6f}",
             flush=True,
         )
 

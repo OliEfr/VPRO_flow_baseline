@@ -305,10 +305,12 @@ loss_off, params_off, log_off = _one_step(False)
 loss_on, params_on, log_on = _one_step(True)
 
 assert "FLOW_DIAG" not in log_off, "diagnostics emitted a line while switched OFF"
-m = re.search(r"FLOW_DIAG step=(\d+) g_recon=(\S+) g_flow=(\S+) lambda_balanced=(\S+)", log_on)
+m = re.search(r"FLOW_DIAG step=(\d+) g_recon=(\S+) g_flow=(\S+) lambda_balanced=(\S+) "
+              r"flow_loss=(\S+) g_cos=(\S+)", log_on)
 assert m, f"diagnostics did NOT fire with flow_diagnostics=True; captured: {log_on[:200]!r}"
-g_recon, g_flow = float(m.group(2)), float(m.group(3))
+g_recon, g_flow, g_cos = float(m.group(2)), float(m.group(3)), float(m.group(6))
 assert g_flow > 0.0, f"g_flow={g_flow} — the flow objective reached the latent with ZERO gradient"
+assert -1.0 <= g_cos <= 1.0, f"g_cos={g_cos} is not a cosine"
 
 assert loss_on == loss_off, f"diagnostics changed the loss: {loss_on!r} vs {loss_off!r}"
 # torch.equal, not a max-abs-delta: it is exact, and it is defined on the zero-element
@@ -319,9 +321,44 @@ assert not mismatched, (
     f"e.g. {mismatched[:3]}"
 )
 print(
-    f"[11] OK FLOW_DIAG fired (g_recon={g_recon:.3e} g_flow={g_flow:.3e}, so the flow objective "
+    f"[11] OK FLOW_DIAG fired (g_recon={g_recon:.3e} g_flow={g_flow:.3e} g_cos={g_cos:+.3f}, so the flow objective "
     f"does reach the latent) and is update-neutral: identical loss and all {len(params_off)} "
     f"param tensors bit-identical after a full optimizer step"
 )
+
+# [12] the in-run "is the head learning" signal must be a real floor, in the loss's own units.
+# Before: flow_loss used smooth_l1(beta=0.1) while flow_loss_baseline used PyTorch's DEFAULT
+# beta=1.0 — two different units, so the comparison carried no information. And the batch-mean is
+# not a floor even at matched beta: it is fitted in-sample, and on the real artifact it sits 4.3%
+# BELOW predict-zero at batch 32 but 13.4% ABOVE it at batch 128. flow_loss_zero is the honest
+# gate: batch-size independent, and at beta=0.1 (essentially L1) it is also the OPTIMAL constant,
+# because L1's best constant is the median and this target's median is ~0.
+policy_m, config_m = make({**SMALL, **FLOW_ON})
+batch12 = make_batch(bs=6, seed=777)
+_, out12 = policy_m.forward(batch12)
+for k in ("flow_loss", "flow_loss_zero", "flow_loss_baseline"):
+    assert k in out12, f"{k} missing from the gate-on metrics"
+
+tgt = (batch12["flow_labels.raft_dt5"].permute(0, 3, 1, 2).unsqueeze(2) / config_m.flow_norm_scale)
+exp_zero = torch.nn.functional.smooth_l1_loss(torch.zeros_like(tgt), tgt, reduction="mean", beta=0.1)
+exp_mean = torch.nn.functional.smooth_l1_loss(
+    tgt.mean(0, keepdim=True).expand_as(tgt), tgt, reduction="mean", beta=0.1)
+assert abs(out12["flow_loss_zero"] - float(exp_zero)) < 1e-6, (
+    f"flow_loss_zero {out12['flow_loss_zero']} != independent smooth_l1(0, target, beta=0.1) {float(exp_zero)}")
+assert abs(out12["flow_loss_baseline"] - float(exp_mean)) < 1e-6, (
+    f"flow_loss_baseline is not at beta=0.1 (got {out12['flow_loss_baseline']}, "
+    f"expected {float(exp_mean)}) — the old default beta=1.0 bug is back")
+
+# and the floor is REACHABLE and exact: a head that predicts exactly zero must score exactly it.
+with torch.no_grad():
+    for q in policy_m.lam.flow_to_flow.parameters():
+        q.zero_()
+_, out_zero = policy_m.forward(batch12)
+assert abs(out_zero["flow_loss"] - out_zero["flow_loss_zero"]) < 1e-6, (
+    f"a zero-predicting head scored {out_zero['flow_loss']} against a floor of "
+    f"{out_zero['flow_loss_zero']} — flow_loss_zero is not the predict-nothing floor")
+print(f"[12] OK flow_loss_zero is the exact predict-nothing floor ({out_zero['flow_loss_zero']:.6f}) "
+      f"and flow_loss_baseline now shares the loss's beta=0.1 "
+      f"({out12['flow_loss_baseline']:.6f}; was computed at beta=1.0)")
 
 print("ALL_FLOW_DECODER_TESTS_PASSED")

@@ -195,7 +195,8 @@ print(f"CALIB_REPORT lambda_balanced over the last {len(tail)} samples "
       f"(steps {tail[0][0]}..{tail[-1][0]}): median {med:.4e}, "
       f"p25 {tail_lambda[len(tail_lambda) // 4]:.4e}, p75 {tail_lambda[3 * len(tail_lambda) // 4]:.4e}")
 print(f"CALIB_REPORT flow_loss first {floss[0]:.4f} -> last {floss[-1]:.4f} "
-      f"(compare against flow_loss_baseline = predict-the-batch-mean; the head must beat it)")
+      f"(compare against flow_loss_zero = predict-no-motion, the real floor; flow_loss_baseline "
+      f"is the in-sample batch mean and is NOT a floor. g_cos gives the sign of the interaction.)")
 print(f"CALIB_LAMBDA_SUGGESTED {med:.4e}")
 print(f"CALIB_LAMBDA_COMMIT {med / 10:.4e}  (= balanced/10, the CLAM-arm precedent)")
 print("CALIB_NOTE LAOF itself uses no weight (1.0/1.0); their balance lives in a SAM mask and a "

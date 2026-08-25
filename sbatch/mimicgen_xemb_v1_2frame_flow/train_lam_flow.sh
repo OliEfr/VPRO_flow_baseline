@@ -49,9 +49,14 @@
 #   a healthy 0.008 while latent_std fell 145x). Healthy is ~0.5-0.6 from ~2k on; below ~0.05 is
 #   collapse. Seed 1000 matches arm A and has collapsed twice on this project; the rescue is 1003
 #   and A SEED SWITCH IS A CONFOUND TO RECORD, NOT A FREE RETRY.
-#   Also check flow_loss against flow_loss_baseline (predict-the-batch-mean) around ckpt 20k: with
-#   a static camera the mean-flow image is a strong floor, so flow_loss must sit clearly below it
-#   or the head is not learning. Both land in the offline wandb store, not stdout.
+#   Also check flow_loss against **flow_loss_zero** around ckpt 20k -- the predict-no-motion floor,
+#   which at beta=0.1 (essentially L1) is also the OPTIMAL constant, since L1's best constant is
+#   the median and this target's median is ~0 (83.5% of normalized components below 0.1). If
+#   flow_loss is not clearly below it the head has learned nothing. Do NOT gate on
+#   flow_loss_baseline (predict-the-batch-mean): it is fitted in-sample and is not a floor --
+#   measured on this artifact it sits 4.3% BELOW predict-zero at batch 32 and 13.4% ABOVE it at
+#   batch 128. (It also used to be computed at PyTorch's default beta=1.0 against a beta=0.1 loss,
+#   i.e. a different unit entirely; fixed.) All three land in the offline wandb store, not stdout.
 #
 # Usage:  sbatch --export=ALL,LAMBDA=<calibrated> train_lam_flow.sh
 #SBATCH -A ehpc637
@@ -155,7 +160,7 @@ mkdir -p "$SLURM_LOG_DIR" "$HF_DATASETS_CACHE" "$TMPDIR" "$(dirname "$OUTPUT_DIR
 scontrol update JobId="$SLURM_JOB_ID" JobName="$RUN_NAME" >/dev/null 2>&1 || true
 echo "TRAIN $RUN_NAME (${NPROC}x${BATCH}=$((NPROC * BATCH)) eff, ${WORKERS}w/rank, cache=$CACHE_SIZE, seed=$SEED, lambda=$LAMBDA) -> $OUTPUT_DIR"
 echo "MEMORY_WATCH cap is 488.3 GiB (-c 80); the MimicGen CLAM teacher measured 113.8 GiB. Check sacct -j \$SLURM_JOB_ID -o MaxRSS after ~1 h."
-echo "WATCH latent_std (collapse detector; the loss is blind) and flow_loss vs flow_loss_baseline at ~20k."
+echo "WATCH latent_std (collapse detector; the loss is blind) and flow_loss vs flow_loss_zero at ~20k; FLOW_DIAG g_cos tells you whether flow AGREED with reconstruction (+1), added an independent direction (~0), or fought it (<0)."
 python -c "import lerobot, lerobot_policy_lam_plain as m; print('lerobot', lerobot.__version__, '| lam_plain ->', m.__file__)"
 
 if [ -z "$RESUME_FROM" ]; then
