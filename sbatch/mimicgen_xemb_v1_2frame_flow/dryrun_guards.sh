@@ -276,6 +276,10 @@ PY
   neg "STEPS=100000 (donor's value, not the comparator's)" train_lam_flow_steps.sh \
       SCHEDULE_CHECK_FAIL LAMBDA="$DRY_LAMBDA"
 
+  # M3: a seed switch is a confound to record, not a free retry. STEPS had a hard assert; SEED did not.
+  neg "SEED=1003 (the collapse rescue, silently incomparable to arm A)" train_lam_flow.sh \
+      SEED_FAIL LAMBDA="$DRY_LAMBDA" SEED=1003 CALIB_LAMBDA_FILE="$T/calib_lambda.txt"
+
   mk_bad_cfg nodiag 'cfg["policy"]["flow_diagnostics"] = False'
   neg "flow_diagnostics off (no |dL_flow/dz| instrument)" train_lam_flow_nodiag.sh \
       FLOW_CHECK_FAIL LAMBDA="$DRY_LAMBDA"

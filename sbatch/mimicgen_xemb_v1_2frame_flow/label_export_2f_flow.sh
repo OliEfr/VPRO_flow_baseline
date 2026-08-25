@@ -32,7 +32,7 @@
 #   the export from the teacher's own measured ratio would have TIMEOUT'd the job.
 #SBATCH -A ehpc637
 #SBATCH -q acc_ehpc
-#SBATCH -t 06:00:00
+#SBATCH -t 10:00:00
 #SBATCH -N 1
 #SBATCH -n 1
 #SBATCH -c 20
@@ -48,6 +48,14 @@ LAM_JOB=${LAM_JOB:?set LAM_JOB=<teacher jobid>}
 # 43611696 @070000. The 100000 here was inherited from the LIBERO-plus donor along with the
 # teacher's STEPS; exporting from a different step than the comparator is a second lever.
 CKPT=${CKPT:-70000}
+# The stem carries no checkpoint marker, so exporting from the wrong step passes every downstream
+# guard and survives only in label_manifest.json. Assert the comparator's step; override
+# deliberately with CKPT_OVERRIDE=<reason>, which is echoed into the log.
+if [ "$CKPT" != "70000" ] && [ -z "${CKPT_OVERRIDE:-}" ]; then
+  echo "CKPT_FAIL CKPT=$CKPT but arm A exported @070000; set CKPT_OVERRIDE=<reason> if intended" >&2
+  exit 1
+fi
+[ -n "${CKPT_OVERRIDE:-}" ] && echo "CKPT_OVERRIDE ckpt=$CKPT reason: $CKPT_OVERRIDE"
 BATCH_SIZE=${BATCH_SIZE:-128}
 WORKERS=${WORKERS:-8}
 CACHE_SIZE=${CACHE_SIZE:-20}

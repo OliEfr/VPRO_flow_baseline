@@ -77,6 +77,14 @@ set -euo pipefail
 RUN_SET=mimicgen_xemb_v1_2frame_flow_zo
 VIEW=flow
 SEED=${SEED:-1000}
+# Seed 1000 has collapsed twice on this project and the rescue is 1003 -- but a seed switch is a
+# confound to RECORD, not a free retry, and until now SEED_CHECK only printed it while STEPS (the
+# other known confound) got a hard assert. Deliberate switch: SEED_OVERRIDE=<reason>.
+if [ "$SEED" != "1000" ] && [ -z "${SEED_OVERRIDE:-}" ]; then
+  echo "SEED_FAIL SEED=$SEED but arm A ran seed 1000; set SEED_OVERRIDE=<reason> if intended" >&2
+  exit 1
+fi
+[ -n "${SEED_OVERRIDE:-}" ] && echo "SEED_OVERRIDE seed=$SEED reason: $SEED_OVERRIDE"
 # 70000, NOT the 100000 this file's donor (libero_plus_xemb_v1_n2_clam7d/train_lam_clam7d.sh, and
 # every other LIBERO-plus n2 teacher) uses. The comparator -- arm A's teacher 43611696 -- trained
 # 70k and was exported @070000; the MimicGen family is a 70k family. Inheriting 100000 moves TWO
