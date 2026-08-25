@@ -19,8 +19,12 @@ reference=https://github.com/XizoB/LAOF @ 29c8d9789dc01031cbfe0a1ec91bc2ecc49e2b
 license_note=the LAOF repo carries NO LICENSE file (README badge only) => no code copied
   verbatim; the mechanism was reimplemented against our own pixel_decoder as the template.
 divergences_from_reference=(recorded in the brain page mimicgen-flow-baseline)
-  1. flow decoder conditions on the DETACHED first-frame context + latent (mirror of our
-     pixel_decoder); theirs is z-only (their z is 128-d, ours 8-d cannot localize)
+  1. flow decoder conditioning is now a CONFIG CHOICE, and the arm runs LAOF's setting:
+     flow_decoder_conditioning="latent_only" reproduces their FlowDecoder_WOX1 (learned
+     constant queries + the latent, the frame cannot enter). "frame_plus_latent" -- the
+     old behaviour, a mirror of our pixel_decoder -- is retained only as the control for
+     the calibration A/B. Measured: the frame alone explains 67-81% of the flow target on
+     this artifact, so conditioning on it drains the gradient the arm exists to measure.
   2. target is raw (u,v)/flow_norm_scale, not their SAM-masked HSV->RGB uint8 rendering
   3. loss is smooth_l1 beta=0.1 (our recon family), not MSE
   4. explicit calibrated flow_decoder_weight; their code has NO weight anywhere (implicit

@@ -6,6 +6,9 @@ from lerobot.configs.types import NormalizationMode
 from lerobot.optim.optimizers import AdamWConfig
 from lerobot.optim.schedulers import CosineDecayWithWarmupSchedulerConfig
 
+# Accepted values for LAMConfig.flow_decoder_conditioning (see the field's comment).
+_FLOW_CONDITIONING_CHOICES = frozenset({"latent_only", "frame_plus_latent"})
+
 
 @PreTrainedConfig.register_subclass("lam_plain")
 @dataclass
@@ -79,6 +82,19 @@ class LAMConfig(PreTrainedConfig):
     flow_decoder_weight: float = 0.0
     # Print FLOW_DIAG gradient-ratio lines (calibration runs only).
     flow_diagnostics: bool = False
+    # What the flow decoder is allowed to look at. LAOF's released d_flow is LATENT-ONLY:
+    # agent/models.py FlowDecoder_WOX1 ("without x1" = without the frame) reads the state only
+    # to take its H/W, and its UNet input is torch.cat([action.repeat(1, 1, h, w)]) -- a
+    # one-element cat of the broadcast latent, with the state skip dropped from final_conv too.
+    # Their main stage-1 script (stage1_idm_flowdecoder.py) trains exactly our shape --
+    # pixel reconstruction PLUS a separate auxiliary flow head -- with that latent-only head.
+    #   "latent_only"       -- LAOF-faithful. The head sees learned queries + the latent and
+    #                          nothing else, so the flow objective can only be solved through z.
+    #   "frame_plus_latent" -- the head also reads pixel_decoder's detached first-frame context.
+    #                          Measured on this artifact: the frame alone explains 67-81% of the
+    #                          target, so the latent is largely bypassed. Kept as the control
+    #                          for the calibration A/B, NOT as the arm's configuration.
+    flow_decoder_conditioning: str = "frame_plus_latent"
 
     optimizer_lr: float = 1e-4
     optimizer_betas: tuple[float, float] = (0.9, 0.999)
@@ -146,6 +162,12 @@ class LAMConfig(PreTrainedConfig):
             raise ValueError(
                 f"flow_decoder_weight must be > 0 when use_flow_decoder is on, got {self.flow_decoder_weight}. "
                 "Calibrate it (gradient-norm balance at the latent, committed at balanced/10)."
+            )
+        if self.flow_decoder_conditioning not in _FLOW_CONDITIONING_CHOICES:
+            raise ValueError(
+                f"flow_decoder_conditioning must be one of {sorted(_FLOW_CONDITIONING_CHOICES)}, "
+                f"got {self.flow_decoder_conditioning!r}. 'latent_only' is the LAOF-faithful "
+                "setting; 'frame_plus_latent' lets the head read the first frame and is a control."
             )
         if len(self._selected_future_offsets()) != 1:
             raise ValueError(

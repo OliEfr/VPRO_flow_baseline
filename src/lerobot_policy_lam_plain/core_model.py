@@ -72,6 +72,7 @@ class PlainLAMModel(nn.Module):
         flow_norm_scale: float = 0.0,
         flow_decoder_weight: float = 0.0,
         flow_diagnostics: bool = False,
+        flow_decoder_conditioning: str = "frame_plus_latent",
     ):
         super().__init__()
         if latent_ablation not in {"none", "permute_batch"}:
@@ -165,12 +166,20 @@ class PlainLAMModel(nn.Module):
             Rearrange("b 1 h w (c p1 p2) -> b c 1 (h p1) (w p2)", p1=patch_height, p2=patch_width),
         )
 
-        # Auxiliary optical-flow decoder (LAOF-style, arXiv 2511.16407): a literal mirror of
-        # pixel_decoder + a per-token linear head onto the precomputed 32x32x2 flow target.
-        # Divergences from LAOF's released code, each deliberate and recorded in the brain:
-        #  - their d_flow conditions on z ONLY (their z is 128-d); ours consumes the same
-        #    DETACHED first-frame context as pixel_decoder, because an 8-d latent cannot
-        #    localize the arm — both objectives still reach the encoder only through the latent;
+        # Auxiliary optical-flow decoder (LAOF-style, arXiv 2511.16407): mirrors pixel_decoder's
+        # trunk + a per-token linear head onto the precomputed 32x32x2 flow target. LAOF's main
+        # stage-1 script (stage1_idm_flowdecoder.py) trains this exact shape — pixel
+        # reconstruction PLUS a separate auxiliary flow head, one shared IDM.
+        # Divergences from LAOF's released code, each recorded in the brain:
+        #  - CONDITIONING is a config choice, not a divergence: flow_decoder_conditioning
+        #    ="latent_only" reproduces their FlowDecoder_WOX1 (latent only, no frame) and is
+        #    the arm's setting; "frame_plus_latent" is the control that also reads
+        #    pixel_decoder's detached first-frame context. Either way the encoder is reached
+        #    only through z — what the frame changes is whether the head NEEDS z (measured:
+        #    the frame alone explains 67-81% of the target on this artifact);
+        #  - their z is 128-d and quantized; ours is 8-d continuous. Measured ceiling: a rank-8
+        #    code addresses ~8-9% of this flow loss, a rank-128 code ~66%. That gap is a
+        #    property of OUR method under test, not a defect of the port;
         #  - their target is an HSV->RGB-rendered, SAM-masked flow image; ours is raw (u, v)
         #    normalized by a fixed scale (no hue wrap, no saturation clip, no masking);
         #  - their loss is MSE on [-0.5, 0.5] images; ours is the same smooth-L1 family as the
@@ -183,8 +192,10 @@ class PlainLAMModel(nn.Module):
         self.flow_norm_scale = float(flow_norm_scale)
         self.flow_decoder_weight = float(flow_decoder_weight)
         self.flow_diagnostics = flow_diagnostics
+        self.flow_decoder_conditioning = flow_decoder_conditioning
         self.flow_decoder = None
         self.flow_to_flow = None
+        self.flow_queries = None
         if use_flow_decoder:
             flow_h, flow_w = FLOW_TARGET_HW
             if flow_h % self.grid_h != 0 or flow_w % self.grid_w != 0:
@@ -211,6 +222,17 @@ class PlainLAMModel(nn.Module):
                 nn.Linear(dim, FLOW_CHANNELS * flow_p1 * flow_p2),
                 Rearrange("b 1 h w (c p1 p2) -> b c 1 (h p1) (w p2)", p1=flow_p1, p2=flow_p2),
             )
+            if flow_decoder_conditioning == "latent_only":
+                # LAOF-faithful: a learned CONSTANT query stream. Nothing about the sample
+                # enters here, so the only per-sample information the flow decoder can use is
+                # action_context (the latent) via cross-attention — the head cannot read the
+                # frame, and the flow objective is solvable only through z. Positional identity
+                # ("which cell am I") comes from these queries plus the shared attn_bias, both
+                # sample-independent. Constructed LAST: every module before it, and therefore
+                # every baseline weight, is bit-identical to the frame_plus_latent variant.
+                self.flow_queries = nn.Parameter(
+                    torch.randn(1, self.grid_h * self.grid_w, dim) * 0.02
+                )
 
     @property
     def action_shape(self) -> tuple[int, int]:
@@ -521,7 +543,10 @@ class PlainLAMModel(nn.Module):
         num_futures: int,
         num_pairs: int,
     ) -> tuple[torch.Tensor, dict[str, float]]:
-        """Decode the precomputed flow target from (detached first-frame context, latent).
+        """Decode the precomputed flow target from the latent (+ the first frame, if configured).
+
+        Under flow_decoder_conditioning="latent_only" the query stream is a learned constant,
+        so the latent is the ONLY per-sample input and the objective is solvable only through z.
 
         Returns a per-sample flow loss (shape [batch_size]) and its metrics. All rows are
         supervised (flow validity == pair validity, asserted upstream), so this is a plain
@@ -535,8 +560,15 @@ class PlainLAMModel(nn.Module):
                 f"{expected} ((batch*num_futures, H, W, 2) in the artifact's layout)."
             )
 
+        if self.flow_queries is not None:
+            # latent_only (LAOF-faithful): a constant query stream, so the frame cannot
+            # enter this decoder at all. expand() is a read-only view; gradients still
+            # accumulate into the parameter, and the batch axis matches pixel_context.
+            flow_input = self.flow_queries.expand(pixel_context.shape[0], -1, -1)
+        else:
+            flow_input = pixel_context
         flow_decoded = self.flow_decoder(
-            pixel_context, video_shape=video_shape, attn_bias=attn_bias, context=action_context
+            flow_input, video_shape=video_shape, attn_bias=attn_bias, context=action_context
         )
         flow_decoded = rearrange(
             flow_decoded, "(b t) (h w) d -> b t h w d", b=num_pairs, h=self.grid_h, w=self.grid_w

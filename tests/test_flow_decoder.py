@@ -14,6 +14,7 @@ Covers, in order:
   [7] the validity tripwire fires on misaligned artifact validity, passes on aligned
   [8] checkpoint state_dict round-trip: flow keys present when on; gate-off state_dict has none
   [9] forward rejects flow_target when the gate is off, and requires it when on
+ [13] latent_only conditioning provably cannot read the frame (LAOF-faithful d_flow)
 """
 
 from types import SimpleNamespace
@@ -360,5 +361,62 @@ assert abs(out_zero["flow_loss"] - out_zero["flow_loss_zero"]) < 1e-6, (
 print(f"[12] OK flow_loss_zero is the exact predict-nothing floor ({out_zero['flow_loss_zero']:.6f}) "
       f"and flow_loss_baseline now shares the loss's beta=0.1 "
       f"({out12['flow_loss_baseline']:.6f}; was computed at beta=1.0)")
+
+# --- [13] latent_only conditioning: the head CANNOT read the frame -------------------------
+# This is the arm's whole scientific claim, so it is tested by CUTTING, not by inspecting
+# source text: feed the decoder two completely different first-frame contexts with the latent
+# held fixed. Under "latent_only" the output must be BIT-identical; under the control it must
+# move. A frame-level perturbation would NOT prove this — changing the frame also changes the
+# latent, so both variants would move for the legitimate reason.
+_G, _DIM, _NP = 8, SMALL["dim"], 4
+
+
+def _flow_loss_with_context(core, pixel_context, action_context, flow_target, attn_bias):
+    with torch.no_grad():
+        loss, _ = core._apply_flow_supervision(
+            flow_target=flow_target, pixel_context=pixel_context, action_context=action_context,
+            video_shape=(_NP, 1, _G, _G), attn_bias=attn_bias,
+            batch_size=_NP, num_futures=1, num_pairs=_NP)
+    return loss
+
+
+_deltas = {}
+for _mode in ("latent_only", "frame_plus_latent"):
+    _core = make({**SMALL, **FLOW_ON, "flow_decoder_conditioning": _mode})[0].lam
+    _core.eval()
+    torch.manual_seed(3)
+    _ac = torch.randn(_NP, _G * _G, _DIM)
+    _ft = torch.randn(_NP, 32, 32, 2)
+    _ab = _core.spatial_rel_pos_bias(_G, _G, device=torch.device("cpu"))
+    _out = []
+    for _seed in (11, 22):
+        torch.manual_seed(_seed)
+        _out.append(_flow_loss_with_context(_core, torch.randn(_NP, _G * _G, _DIM), _ac, _ft, _ab))
+    _deltas[_mode] = float((_out[0] - _out[1]).abs().max())
+
+assert _deltas["latent_only"] == 0.0, (
+    f"latent_only flow loss moved by {_deltas['latent_only']:.3e} when only the first-frame "
+    "context changed — the frame is still reaching the flow decoder")
+assert _deltas["frame_plus_latent"] > 0.0, (
+    "frame_plus_latent did NOT react to the first-frame context — the control is broken, "
+    "so the latent_only result above proves nothing")
+
+# and latent_only must still be driven BY the latent, or it is inert rather than faithful
+_core = make({**SMALL, **FLOW_ON, "flow_decoder_conditioning": "latent_only"})[0].lam
+_core.train()
+torch.manual_seed(3)
+_ac = torch.randn(_NP, _G * _G, _DIM, requires_grad=True)
+_ft = torch.randn(_NP, 32, 32, 2)
+_ab = _core.spatial_rel_pos_bias(_G, _G, device=torch.device("cpu"))
+_loss, _ = _core._apply_flow_supervision(
+    flow_target=_ft, pixel_context=torch.randn(_NP, _G * _G, _DIM), action_context=_ac,
+    video_shape=(_NP, 1, _G, _G), attn_bias=_ab, batch_size=_NP, num_futures=1, num_pairs=_NP)
+_glat = float(torch.autograd.grad(_loss.mean(), _ac)[0].norm())
+assert _glat > 0.0, "latent_only head receives no gradient from the latent — it is inert"
+assert _core.flow_queries is not None and tuple(_core.flow_queries.shape) == (1, _G * _G, _DIM)
+assert make({**SMALL, **FLOW_ON})[0].lam.flow_queries is None, (
+    "flow_queries was built under the default conditioning — that is the control, not latent_only")
+print(f"[13] OK latent_only IGNORES the first frame exactly (delta 0.0; control moves "
+      f"{_deltas['frame_plus_latent']:.3e}) and is still driven by the latent (|g|={_glat:.3e})")
 
 print("ALL_FLOW_DECODER_TESTS_PASSED")

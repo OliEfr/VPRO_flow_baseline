@@ -35,6 +35,7 @@ ALLOWED_POLICY_KEYS = {
     "flow_label_key",
     "flow_norm_scale",
     "flow_diagnostics",
+    "flow_decoder_conditioning",
 }
 ALLOWED_DATASET_KEYS = {"repo_id", "root"}
 
@@ -64,6 +65,11 @@ def main() -> None:
     # from "flow supervision never reached the latent". Comparability-neutral: the key is inside
     # ALLOWED_POLICY_KEYS, and the diagnostic never writes into .grad.
     cfg["policy"]["flow_diagnostics"] = True
+    # LAOF-faithful conditioning: their released d_flow (FlowDecoder_WOX1) reads the latent
+    # and NOTHING else. With "frame_plus_latent" the head can solve most of the flow task
+    # straight off the image (measured: 67-81% of the target), which drains the very gradient
+    # this arm exists to measure. Inside ALLOWED_POLICY_KEYS, so comparability is unaffected.
+    cfg["policy"]["flow_decoder_conditioning"] = "latent_only"
     out_cfg = args.out_dir / "mimicgen_lam_flow_train_config.json"
     out_cfg.write_text(json.dumps(cfg, indent=4) + "\n")
 

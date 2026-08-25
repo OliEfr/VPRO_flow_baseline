@@ -251,7 +251,13 @@ assert cfg.flow_diagnostics is True, (
     "FLOW_CHECK_FAIL diagnostics are OFF -- then nothing measures whether the flow objective "
     "reaches the shared latent, and a null result cannot be told apart from a decoder that "
     "solved flow from the detached context alone")
+assert cfg.flow_decoder_conditioning == "latent_only", (
+    f"FLOW_CHECK_FAIL flow_decoder_conditioning={cfg.flow_decoder_conditioning!r} -- the arm's\n"
+    "claim is a LAOF replication, and LAOF's released d_flow (FlowDecoder_WOX1) conditions on\n"
+    "the latent ONLY. With the frame in scope the head solves most of the flow task off the\n"
+    "image and the latent is bypassed. 'frame_plus_latent' is the calibration control, never the run.")
 print(f"FLOW_CHECK_OK key={cfg.flow_label_key} norm_scale={cfg.flow_norm_scale:.6f} "
+      f"conditioning={cfg.flow_decoder_conditioning} "
       f"diagnostics=on (FLOW_DIAG g_flow=|dL_flow/dz| every 50 steps; if it collapses toward 0 "
       f"the latent is not being supervised)")
 
@@ -303,7 +309,8 @@ if not ref_path.exists():
     sys.exit(f"EQUIVALENCE_FAIL reference config not found at {ref_path} -- refusing to run an "
              f"arm whose comparability cannot be verified")
 ref = json.load(open(ref_path))
-allowed = {"use_flow_decoder", "flow_label_key", "flow_norm_scale", "flow_diagnostics"}
+allowed = {"use_flow_decoder", "flow_label_key", "flow_norm_scale", "flow_diagnostics",
+           "flow_decoder_conditioning"}
 diffs = {k for k in set(raw["policy"]) | set(ref["policy"])
          if raw["policy"].get(k) != ref["policy"].get(k)} - allowed
 assert not diffs, f"EQUIVALENCE_FAIL policy differs from arm A beyond flow: {sorted(diffs)}"

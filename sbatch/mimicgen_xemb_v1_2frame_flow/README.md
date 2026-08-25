@@ -5,7 +5,7 @@ supervision** — optical flow or point tracks — is what makes a latent action
 buys that supervision on our own pipeline and measures what it is worth.
 
 ```
-L = L_recon + λ · smooth_l1( d_flow(z, ctx),  flow_{t→t+5} / flow_norm_scale )
+L = L_recon + λ · smooth_l1( d_flow(z),  flow_{t→t+5} / flow_norm_scale )
 ```
 
 Everything else is arm A of `mimicgen_xemb_v1_2frame`: same IDM, same 8-d continuous difference
@@ -25,7 +25,7 @@ recorded because a reader will otherwise assume fidelity we did not claim:
 
 | | LAOF | here | why |
 |---|---|---|---|
-| flow decoder input | `z` only (`FlowDecoder_WOX1`, `models.py:673` — the observation is passed but used only for its shape) | `z` **+ the detached first-frame context** | their `z` is 128-d; ours is 8-d and cannot encode *where* the arm is. Detachment keeps both objectives reaching the encoder only through the latent, so λ stays well-defined |
+| flow decoder input | `z` only (`FlowDecoder_WOX1`, `models.py:673` — the observation is passed but used only for its shape) | **`z` only** (`flow_decoder_conditioning="latent_only"`: learned constant queries + `z` via cross-attention) | **matched.** The earlier port also fed the head our `pixel_decoder`'s detached first-frame context; measured on this artifact, the frame alone explains 67–81% of the flow target, so the head could satisfy the objective without consulting `z`. `"frame_plus_latent"` is kept as the calibration control only, and `FLOW_CHECK` rejects it for the run |
 | target | SAM-masked flow rendered HSV→RGB, uint8, 64×64, magnitude clipped at a per-env `sigma·√(H²+W²)` | raw `(u, v)`, fp16, 32×32, `/flow_norm_scale` | no hue wrap, no saturation clip, no LangSAM dependency. Their masking exists for dynamic distractors; MimicGen's agentview is static and distractor-free |
 | loss | `F.mse_loss` on `[-0.5, 0.5]` images | `smooth_l1(beta=0.1)`, our reconstruction family | commensurate with the term it is added to |
 | weight | **none — `loss = wm_loss + vq_loss + fm_loss`, 1.0/1.0** (`stage1_idm_flowdecoder.py:69-72`) | explicit **calibrated λ** | their balance is hidden in the data (shared image normalization, a mostly-black masked target, a hand-tuned per-env `sigma`); we kept none of those knobs, so calibrating is the faithful translation, not a departure. See `calibrate_lambda_flow.sh` |

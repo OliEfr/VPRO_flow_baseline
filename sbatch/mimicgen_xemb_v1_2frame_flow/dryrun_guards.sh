@@ -61,7 +61,8 @@ else
   python3 - "$CFG" "$ARM_A_DIR/mimicgen_lam_single_train_config.json" <<'PYEOF'
 import json, sys
 mine, ref = (json.load(open(p)) for p in sys.argv[1:3])
-allowed_pol = {"use_flow_decoder", "flow_label_key", "flow_norm_scale", "flow_diagnostics"}
+allowed_pol = {"use_flow_decoder", "flow_label_key", "flow_norm_scale", "flow_diagnostics",
+               "flow_decoder_conditioning"}
 allowed_ds = {"repo_id", "root"}
 pol = {k for k in set(mine["policy"]) | set(ref["policy"]) if mine["policy"].get(k) != ref["policy"].get(k)}
 ds = {k for k in set(mine["dataset"]) | set(ref["dataset"]) if mine["dataset"].get(k) != ref["dataset"].get(k)}
@@ -73,19 +74,20 @@ assert mine["policy"]["camera_keys"] == ["observation.images.frontview"], "camer
 print(f"  policy diff {sorted(pol)}; dataset diff {sorted(ds)}; "
       f"{len(mine['dataset']['episodes'])} episodes byte-identical")
 PYEOF
-  if [ $? -eq 0 ]; then ok "config differs from arm A in exactly the 6 permitted keys"; else bad "config equivalence"; fi
+  if [ $? -eq 0 ]; then ok "config differs from arm A in exactly the 7 permitted keys"; else bad "config equivalence"; fi
 
   # NEGATIVE CONTROL 2: a 7th differing key must be rejected by the same logic the teacher runs.
   python3 - "$CFG" "$ARM_A_DIR/mimicgen_lam_single_train_config.json" <<'PYEOF'
 import json, sys
 mine, ref = (json.load(open(p)) for p in sys.argv[1:3])
 mine["policy"]["optimizer_lr"] = 1.234e-4          # a plausible-looking silent recipe change
-allowed = {"use_flow_decoder", "flow_label_key", "flow_norm_scale", "flow_diagnostics"}
+allowed = {"use_flow_decoder", "flow_label_key", "flow_norm_scale", "flow_diagnostics",
+           "flow_decoder_conditioning"}
 diffs = {k for k in set(mine["policy"]) | set(ref["policy"])
          if mine["policy"].get(k) != ref["policy"].get(k)} - allowed
 sys.exit(0 if diffs else 1)   # exit 0 == the guard WOULD have caught it
 PYEOF
-  if [ $? -eq 0 ]; then ok "NEGATIVE: a 7th differing policy key is caught by EQUIVALENCE"; else bad "NEGATIVE: EQUIVALENCE missed a stray key"; fi
+  if [ $? -eq 0 ]; then ok "NEGATIVE: an 8th differing policy key is caught by EQUIVALENCE"; else bad "NEGATIVE: EQUIVALENCE missed a stray key"; fi
 fi
 echo
 
@@ -266,6 +268,13 @@ PY
 
   mk_bad_cfg nodiag 'cfg["policy"]["flow_diagnostics"] = False'
   neg "flow_diagnostics off (no |dL_flow/dz| instrument)" train_lam_flow_nodiag.sh \
+      FLOW_CHECK_FAIL LAMBDA="$DRY_LAMBDA"
+
+  # The arm's scientific identity: LAOF's released d_flow reads the latent ONLY. Running the
+  # frame-conditioned control by accident would still complete, still look green, and still be
+  # reported as a LAOF replication -- exactly the class of silent-but-wrong this file exists for.
+  mk_bad_cfg ctxfrm 'cfg["policy"]["flow_decoder_conditioning"] = "frame_plus_latent"'
+  neg "flow_decoder_conditioning=frame_plus_latent (the control, not LAOF)" train_lam_flow_ctxfrm.sh \
       FLOW_CHECK_FAIL LAMBDA="$DRY_LAMBDA"
 
   mk_bad_cfg cfglam 'cfg["policy"]["flow_decoder_weight"] = 0.001'

@@ -9876,7 +9876,8 @@
         "use_flow_decoder": true,
         "flow_label_key": "flow_labels.raft_dt5",
         "flow_norm_scale": 1.650974,
-        "flow_diagnostics": true
+        "flow_diagnostics": true,
+        "flow_decoder_conditioning": "latent_only"
     },
     "seed": 1000
 }

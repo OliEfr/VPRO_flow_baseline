@@ -70,6 +70,9 @@ class LAMPolicy(PreTrainedPolicy):
             flow_norm_scale=getattr(config, "flow_norm_scale", 0.0),
             flow_decoder_weight=getattr(config, "flow_decoder_weight", 0.0),
             flow_diagnostics=getattr(config, "flow_diagnostics", False),
+            flow_decoder_conditioning=getattr(
+                config, "flow_decoder_conditioning", "frame_plus_latent"
+            ),
         )
         if getattr(config, "use_flow_decoder", False):
             print(
@@ -77,7 +80,8 @@ class LAMPolicy(PreTrainedPolicy):
                 f"label_key={config.flow_label_key} "
                 f"norm_scale={config.flow_norm_scale:.6e} "
                 f"weight={config.flow_decoder_weight:.6e} "
-                f"diagnostics={config.flow_diagnostics}",
+                f"diagnostics={config.flow_diagnostics} "
+                f"conditioning={getattr(config, 'flow_decoder_conditioning', 'frame_plus_latent')}",
                 flush=True,
             )
         if getattr(config, "compile_model", False):
