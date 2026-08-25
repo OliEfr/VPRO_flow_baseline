@@ -53,7 +53,15 @@ WORKERS=${WORKERS:-8}
 CACHE_SIZE=${CACHE_SIZE:-20}
 PREFLIGHT_ONLY=${PREFLIGHT_ONLY:-0}
 EXPECT_CAMERA=observation.images.frontview
-EXPECT_LABELER_MD5=5d8d4c77806e5c9f7b7d4efc7f7b9070
+# md5 of scripts/labeling/label_lerobot_dataset.py -- THE FILE THIS SCRIPT ACTUALLY RUNS, and
+# the same bytes that produced arm A's, the DINO arm's and the CLAM arm's labels, so this
+# export stays byte-comparable to the comparator. Verified against the deployed tree
+# 2026-08-25 (both copies on the cluster agree; file unchanged since 2026-06-08).
+# WAS 5d8d4c77806e5c9f7b7d4efc7f7b9070 -- that is the md5 of a DIFFERENT file, the oracle
+# arm's label_ORACLE_dataset.py (brain: oracle-latent-baseline-arms). It was lifted here
+# with the guard. The guard would have fired correctly and killed stage 3 AFTER the 5h30m
+# teacher had already run. A guard is only as good as the constant in it.
+EXPECT_LABELER_MD5=f3a4d7d7171dc701047e48b8cddb2afa
 EXPECT_POOL_EPISODES=10700
 EXPECT_POOL_FRAMES=3173061
 

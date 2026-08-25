@@ -273,6 +273,30 @@ PY
       CONFIG_FAIL LAMBDA="$DRY_LAMBDA"
   echo
 fi
+if [ "$LOCAL" != "1" ]; then
+  echo "=============== pinned constants vs the DEPLOYED tree ==============="
+  # A GUARD IS ONLY AS GOOD AS THE CONSTANT IN IT. label_export_2f_flow.sh's LABELER_MD5 was
+  # lifted from the ORACLE arm, where it pins a DIFFERENT file (label_oracle_dataset.py). The
+  # guard itself was fine and would have fired correctly -- killing stage 3 AFTER the 5h30m
+  # teacher had already run. Same shape as the LIBERO camera literal that cost 5 h on the CLAM
+  # arm. Every pin that names a file on the cluster gets checked here, where it costs seconds.
+  WDp=/gpfs/projects/ehpc637/oliver_hausdoerfer
+  LAB_PY=$WDp/code/lerobot_latent_actions/scripts/labeling/label_lerobot_dataset.py
+  want=$(grep -oE '^EXPECT_LABELER_MD5=[a-f0-9]+' "$D/label_export_2f_flow.sh" | cut -d= -f2)
+  if [ ! -f "$LAB_PY" ]; then
+    bad "labeler not found at $LAB_PY (stage 3 cannot run)"
+  elif [ -z "$want" ]; then
+    bad "label_export_2f_flow.sh has no EXPECT_LABELER_MD5 pin"
+  else
+    got=$(md5sum "$LAB_PY" | cut -d' ' -f1)
+    if [ "$got" = "$want" ]; then
+      ok "LABELER_MD5 pin matches the deployed labeler ($got)"
+    else
+      bad "LABELER_MD5 pin $want != deployed $got -- stage 3 would die AFTER the teacher"
+    fi
+  fi
+  echo
+fi
 rm -rf "$T"
 
 if [ "$SENTINELS_PRESENT" = "1" ]; then
