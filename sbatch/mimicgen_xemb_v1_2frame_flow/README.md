@@ -115,7 +115,7 @@ so the result can enter Table I without silently changing protocol mid-row.
   not "no effect."** Read the 3-checkpoint trend and the paired combos, not one cell.
 - *The arm-dominated-flow hypothesis.* The frontside cameras are robot-dominated and object-poor,
   and the sanity panels show the flow is crisply **arm**-localized. So this arm supervises mostly
-  **embodiment-specific** motion in a latent that must transfer across 6 robots. It could help
+  **embodiment-specific** motion in a latent that must transfer across 5 robots. It could help
   (denser motion signal) or hurt (amplified embodiment identity — the mechanism that sank LIBERO
   run6). Either sign is the finding.
 - *The probe is not circular here* (no action ever touches the teacher) but it has misranked SR

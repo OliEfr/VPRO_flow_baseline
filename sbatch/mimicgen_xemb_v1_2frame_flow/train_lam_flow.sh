@@ -35,7 +35,8 @@
 # PRE-REGISTERED, BEFORE ANY RESULT. The frontside cameras are robot-dominated and object-poor
 #   (brain: mimicgen-sim-suite), and the sanity panels confirm the flow is crisply ARM-localized.
 #   So this arm supervises mostly EMBODIMENT-SPECIFIC motion in a latent that must transfer
-#   across 6 robots. That could help (denser motion signal) or hurt (amplified embodiment
+#   across 5 robots (Panda, Sawyer, IIWA, UR5e, Kinova3). That could help (denser motion signal)
+#   or hurt (amplified embodiment
 #   identity, the mechanism that sank LIBERO run6). Either sign is the finding; say so first.
 #
 # POWER, ALSO PRE-REGISTERED. At 50 rollouts x 10 combos the se of a DIFFERENCE between two arms
