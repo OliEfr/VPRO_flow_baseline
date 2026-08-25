@@ -55,7 +55,11 @@ echo
 
 echo "=============== config: exists and diffs arm A in exactly the flow keys ==============="
 CFG="$D/mimicgen_lam_flow_train_config.json"
-if [ ! -f "$CFG" ]; then
+if [ ! -f "$ARM_A_DIR/mimicgen_lam_single_train_config.json" ]; then
+  skip "arm A's source dir not present (ARM_A_DIR=$ARM_A_DIR) -- this check is st-07-only; on the
+       cluster the same diff is enforced by train_lam_flow.sh's EQUIVALENCE guard against the
+       arm_a_reference_train_config.json shipped inside the bundle"
+elif [ ! -f "$CFG" ]; then
   echo "  ==> NOT GENERATED YET (run make_flow_bundle.py --flow-norm-scale <manifest value>)"
 else
   python3 - "$CFG" "$ARM_A_DIR/mimicgen_lam_single_train_config.json" <<'PYEOF'
@@ -93,7 +97,10 @@ echo
 
 echo "=============== mix: exists and equals arm A's apart from the stem ==============="
 MIX="$D/mix_run_flow.yaml"
-if [ ! -f "$MIX" ]; then
+if [ ! -f "$ARM_A_DIR/mix_run3_single.yaml" ]; then
+  skip "arm A's mix not present (ARM_A_DIR=$ARM_A_DIR) -- st-07-only; the cluster equivalent is
+       train_policy_2f_flow.sh's MIX_EQUIVALENCE guard"
+elif [ ! -f "$MIX" ]; then
   echo "  ==> NOT GENERATED YET (run make_flow_bundle.py)"
 else
   python3 - "$MIX" "$ARM_A_DIR/mix_run3_single.yaml" <<'PYEOF'
@@ -121,7 +128,7 @@ echo "=============== model-side receipts (the control half of the arm) ========
 # NB this needs an env with lerobot importable (st-07: mg-latent; cluster: rlfv2). A check that
 # cannot run must say so — reporting "DRIFTED" when the interpreter simply lacks lerobot is the
 # kind of false alarm that trains people to ignore guards.
-REPO_ROOT="$(cd "$D/../.." && pwd)"
+REPO_ROOT="${REPO_ROOT:-$(cd "$D/../.." && pwd)}"   # override on the cluster: REPO_ROOT=$WD/code/<snapshot>
 FP_PY=${FP_PY:-}
 if [ -z "$FP_PY" ]; then
   for cand in /home/admin_07/miniconda3/envs/mg-latent/bin/python \
