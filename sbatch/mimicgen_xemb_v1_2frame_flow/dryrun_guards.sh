@@ -225,12 +225,15 @@ neg() {         # neg <label> <script> <expected needle> [env...]
 }
 
 if [ "$GUARDS_RUNNABLE" = "1" ]; then
+  # Stand-in for stage 1's CALIB_LAMBDA_COMMIT.txt so the positive path exercises the band.
+  printf '%s\n' "$DRY_LAMBDA" > "$T/calib_lambda.txt"
+  printf '%s\n' "$(python3 -c "print(float('$DRY_LAMBDA') * 10)")" > "$T/calib_lambda_10x.txt"
   for name in calibrate_lambda_flow.sh train_lam_flow.sh; do
     echo
     echo "--------------- $name ---------------"
     localize "$name"
     if [ "$name" = "train_lam_flow.sh" ]; then
-      run_guard "$name" LAMBDA="$DRY_LAMBDA"
+      run_guard "$name" LAMBDA="$DRY_LAMBDA" CALIB_LAMBDA_FILE="$T/calib_lambda.txt"
     else
       run_guard "$name" -u LAMBDA          # exercise the script's own LAMBDA default
     fi
@@ -273,6 +276,13 @@ PY
   # The arm's scientific identity: LAOF's released d_flow reads the latent ONLY. Running the
   # frame-conditioned control by accident would still complete, still look green, and still be
   # reported as a LAOF replication -- exactly the class of silent-but-wrong this file exists for.
+  # C1: a hand-copied lambda is the arm's least-guarded input. Both halves of the band matter --
+  # a MISSING receipt must not silently pass, and a 10x slip must not silently run.
+  neg "no calibration receipt" train_lam_flow.sh LAMBDA_CHECK_FAIL \
+      LAMBDA="$DRY_LAMBDA" CALIB_LAMBDA_FILE="$T/does_not_exist.txt"
+  neg "lambda 10x off the calibrated value" train_lam_flow.sh LAMBDA_CHECK_FAIL \
+      LAMBDA="$DRY_LAMBDA" CALIB_LAMBDA_FILE="$T/calib_lambda_10x.txt"
+
   mk_bad_cfg ctxfrm 'cfg["policy"]["flow_decoder_conditioning"] = "frame_plus_latent"'
   neg "flow_decoder_conditioning=frame_plus_latent (the control, not LAOF)" train_lam_flow_ctxfrm.sh \
       FLOW_CHECK_FAIL LAMBDA="$DRY_LAMBDA"

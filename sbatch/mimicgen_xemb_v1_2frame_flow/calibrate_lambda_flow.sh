@@ -170,8 +170,8 @@ PYEOF
 # lerobot logs to STDERR (banners go to stdout), so the diagnostic lines land in the .err file.
 # Grep both rather than assume.
 echo "CALIB_REPORT reading FLOW_DIAG lines for job $SLURM_JOB_ID"
-python - "$SLURM_LOG_DIR" "$SLURM_JOB_ID" <<'PYEOF'
-import glob, re, statistics, sys
+python - "$SLURM_LOG_DIR" "$SLURM_JOB_ID" "$SCRIPT_DIR/CALIB_LAMBDA_COMMIT.txt" <<'PYEOF'
+import glob, pathlib, re, statistics, sys
 log_dir, job = sys.argv[1], sys.argv[2]
 lines = []
 for path in glob.glob(f"{log_dir}/{job}_*.out") + glob.glob(f"{log_dir}/{job}_*.err"):
@@ -199,6 +199,11 @@ print(f"CALIB_REPORT flow_loss first {floss[0]:.4f} -> last {floss[-1]:.4f} "
       f"is the in-sample batch mean and is NOT a floor. g_cos gives the sign of the interaction.)")
 print(f"CALIB_LAMBDA_SUGGESTED {med:.4e}")
 print(f"CALIB_LAMBDA_COMMIT {med / 10:.4e}  (= balanced/10, the CLAM-arm precedent)")
+# Written to a FILE, not just the slurm log: the lambda is otherwise retyped by hand into the
+# teacher's --export, where a single slipped digit (5.2e-05 -> 5.2e-04) trains the whole arm at
+# 10x the intended weight and every downstream guard still prints OK.
+pathlib.Path(sys.argv[3]).write_text(f"{med / 10:.6e}\n")
+print(f"CALIB_LAMBDA_WRITTEN {sys.argv[3]}")
 print("CALIB_NOTE LAOF itself uses no weight (1.0/1.0); their balance lives in a SAM mask and a "
       "per-env sigma clip we deliberately do not use. See this script's header.")
 PYEOF

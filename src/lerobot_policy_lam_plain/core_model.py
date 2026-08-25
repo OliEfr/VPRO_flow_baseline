@@ -610,6 +610,7 @@ class PlainLAMModel(nn.Module):
         flow_per_sample: torch.Tensor,
         continuous_latents: torch.Tensor,
         step: int,
+        flow_metrics: dict[str, float] | None = None,
     ) -> None:
         """FLOW_DIAG: gradient-norm ratio of the two objectives AT THE SHARED LATENT.
 
@@ -639,10 +640,19 @@ class PlainLAMModel(nn.Module):
         )
         # Field order is load-bearing: calibrate_lambda_flow.sh's parser and tests/test_flow_decoder.py
         # match up to flow_loss, so new fields are APPENDED, never inserted.
+        # flow_loss_zero rides along because the CALIBRATION job runs --wandb.enable=false,
+        # and output_dict metrics reach wandb ONLY. Without it, the one run that decides lambda
+        # cannot read its own "is the head learning" gate -- while its CALIB_REPORT tells the
+        # reader to compare against exactly this number. Appended, never inserted: the parser in
+        # calibrate_lambda_flow.sh and tests/test_flow_decoder.py match up to flow_loss.
+        floors = ""
+        if flow_metrics is not None:
+            floors = (f" flow_loss_zero={flow_metrics['flow_loss_zero']:.6e}"
+                      f" flow_loss_baseline={flow_metrics['flow_loss_baseline']:.6e}")
         print(
             f"FLOW_DIAG step={step} g_recon={n_recon:.6e} g_flow={n_flow:.6e} "
             f"lambda_balanced={lambda_balanced:.6e} flow_loss={float(flow_per_sample.mean().detach().item()):.6e} "
-            f"g_cos={g_cos:+.6f}",
+            f"g_cos={g_cos:+.6f}{floors}",
             flush=True,
         )
 
@@ -730,7 +740,9 @@ class PlainLAMModel(nn.Module):
                 num_pairs=first_bkv.shape[0],
             )
             if self.flow_diagnostics and self.training and torch.is_grad_enabled():
-                self._flow_gradient_diagnostics(recon_per_sample, flow_per_sample, continuous_latents, step)
+                self._flow_gradient_diagnostics(
+                    recon_per_sample, flow_per_sample, continuous_latents, step, flow_metrics
+                )
             # loss(lambda) - loss(0) == lambda * flow_loss, asserted by tests/test_flow_decoder.py
             per_sample_loss = recon_per_sample + self.flow_decoder_weight * flow_per_sample
         elif flow_target is not None:

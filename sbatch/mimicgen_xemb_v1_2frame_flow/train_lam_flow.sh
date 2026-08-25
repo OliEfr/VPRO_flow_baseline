@@ -121,6 +121,13 @@ CODE_DIR=$WD/code
 LEROBOT_CODE_DIR=$CODE_DIR/lerobot_fork_6ca5209c_20260626
 POLICY_CODE_DIR=$CODE_DIR/${FLOW_CODE_STEM:-lerobot_policy_lam_plain_flow_c895cae_20260825}
 SCRIPT_DIR=$WD/sbatch/$RUN_SET
+# Stage 1 writes this; LAMBDA_CHECK compares the hand-copied LAMBDA against it (0.33x-3x band).
+CALIB_LAMBDA_FILE=${CALIB_LAMBDA_FILE:-$SCRIPT_DIR/CALIB_LAMBDA_COMMIT.txt}
+if [ -n "${LAMBDA_UNCALIBRATED:-}" ]; then
+  echo "LAMBDA_UNCALIBRATED override in effect: $LAMBDA_UNCALIBRATED" >&2
+  echo "LAMBDA_UNCALIBRATED lambda=$LAMBDA bypasses the calibration band -- reason: $LAMBDA_UNCALIBRATED"
+  CALIB_LAMBDA_FILE=UNCALIBRATED
+fi
 CONFIG_PATH=$SCRIPT_DIR/mimicgen_lam_flow_train_config.json
 FLOW_POOL_ROOT=$SCRATCH/cache/huggingface/lerobot/mimicgen_allemb_frontside_flowraft32
 SLURM_LOG_DIR=$SCRATCH/runs_lerobot/outputs/slurm
@@ -169,7 +176,7 @@ if [ -z "$RESUME_FROM" ]; then
 python - "$CONFIG_PATH" "$POLICY_CODE_DIR" "$EXPECT_EPISODES" "$EXPECT_ODI" "$SEED" \
          "$LAMBDA" "$EXPECT_CAMERA" "$EXPECT_FLOW_KEY" "$EXPECT_FLOW_NORM_SCALE" \
          "$FLOW_POOL_ROOT" "$EXPECT_MANIFEST_MD5" "$EXPECT_POOL_EPISODES" "$EXPECT_POOL_FRAMES" \
-         "$STEPS" "$EXPECT_COMPARATOR_STEPS" <<'PYEOF'
+         "$STEPS" "$EXPECT_COMPARATOR_STEPS" "$CALIB_LAMBDA_FILE" <<'PYEOF'
 import hashlib, json, math, sys
 from pathlib import Path
 import lerobot_policy_lam_plain as pkg
@@ -177,7 +184,7 @@ from lerobot_policy_lam_plain.configuration_lam import LAMConfig
 
 (cfg_path, code_dir, exp_eps, exp_odi, seed, lam, exp_cam, exp_flow_key,
  exp_scale, flow_pool, exp_manifest_md5, exp_pool_eps, exp_pool_frames,
- steps, exp_steps) = sys.argv[1:16]
+ steps, exp_steps, calib_file) = sys.argv[1:17]
 
 # --- SNAPSHOT_CHECK ---------------------------------------------------------------------
 loaded = Path(pkg.__file__).resolve()
@@ -268,8 +275,27 @@ assert lam_f > 0, f"LAMBDA_CHECK_FAIL lambda={lam_f}"
 assert lam_f < 1.0, (f"LAMBDA_CHECK_FAIL lambda={lam_f} -- LAOF's code carries no weight at all "
                      f"(1.0/1.0) against a differently-normalized target; at 1.0 here flow would "
                      f"swamp reconstruction. Use CALIB_LAMBDA_COMMIT.")
-print(f"LAMBDA_CHECK_OK lambda={lam_f} (absent from the config JSON by design; injected here and "
-      f"passed to the launcher as --policy.flow_decoder_weight)")
+# A hand-copied number needs a second opinion. Stage 1 writes CALIB_LAMBDA_COMMIT.txt; a slipped
+# digit (5.2e-05 -> 5.2e-04) otherwise trains the arm at 10x weight with every guard printing OK.
+calib_p = Path(calib_file)
+if calib_file == "UNCALIBRATED":
+    print(f"LAMBDA_CHECK_OK lambda={lam_f} (CALIBRATION BAND BYPASSED via LAMBDA_UNCALIBRATED -- "
+          "this run is off-protocol and must be recorded as such)")
+elif not calib_p.is_file():
+    raise SystemExit(
+        f"LAMBDA_CHECK_FAIL no calibration receipt at {calib_file}. Run calibrate_lambda_flow.sh "
+        "first (it writes the file), or -- for a DELIBERATE off-calibration run -- export "
+        "LAMBDA_UNCALIBRATED=<reason> so the deviation is recorded in the job log.")
+else:
+    calib = float(calib_p.read_text().strip())
+    ratio = lam_f / calib if calib > 0 else float("inf")
+    assert 1 / 3 <= ratio <= 3, (
+        f"LAMBDA_CHECK_FAIL lambda={lam_f:.6e} is {ratio:.2f}x the calibrated "
+        f"CALIB_LAMBDA_COMMIT={calib:.6e} (band 0.33x-3x). A transcription slip is far more "
+        "likely than a deliberate 10x. Re-read the calibration CALIB_LAMBDA_COMMIT line, or export "
+        "LAMBDA_UNCALIBRATED=<reason> if the deviation is intended.")
+    print(f"LAMBDA_CHECK_OK lambda={lam_f} ({ratio:.2f}x the calibrated {calib:.6e}; absent from "
+          f"the config JSON by design; injected as --policy.flow_decoder_weight)")
 
 # --- FLOW_ARTIFACT_CHECK: the data half of the arm. Pool identity, feature schema, and the
 # --- manifest md5 that pins WHICH flow bytes these are.
@@ -323,6 +349,56 @@ print(f"EQUIVALENCE_OK identical to arm A's teacher config except the {len(allow
       f"and the pool path (episode list byte-identical)")
 PYEOF
 fi
+
+# ============================ RESUME-PATH GUARDS ============================
+# The block above is gated on a FRESH start, so a resume used to skip all of it -- while
+# --policy.flow_decoder_weight below stays live, letting draccus merge a DIFFERENT lambda over
+# the checkpoint's committed one. The resulting 70k checkpoint records only the last lambda and
+# the two-regime history is unrecoverable. A resume cannot re-check arm-A equivalence (it has no
+# fresh config), but it MUST re-check the arm's identity and that lambda did not move.
+if [ -n "$RESUME_FROM" ]; then
+python - "$RESUME_FROM/pretrained_model/train_config.json" "$POLICY_CODE_DIR" "$LAMBDA" \
+         "$EXPECT_FLOW_KEY" "$FLOW_POOL_ROOT" "$EXPECT_MANIFEST_MD5" <<'PYEOF'
+import hashlib, json, sys
+from pathlib import Path
+import lerobot_policy_lam_plain as pkg
+
+cfg_path, code_dir, lam, exp_flow_key, flow_pool, exp_manifest_md5 = sys.argv[1:7]
+raw = json.loads(Path(cfg_path).read_text())
+pol = raw["policy"]
+
+pkg_dir = str(Path(pkg.__file__).resolve().parent.parent)
+assert pkg_dir == str(Path(code_dir).resolve()), (
+    f"RESUME_SNAPSHOT_FAIL package resolves to {pkg_dir}, not the pinned {code_dir}")
+print(f"RESUME_SNAPSHOT_CHECK_OK {pkg.__file__}")
+
+assert pol.get("use_flow_decoder") is True, "RESUME_FLOW_FAIL checkpoint has the flow gate OFF"
+assert pol.get("flow_label_key") == exp_flow_key, (
+    f"RESUME_FLOW_FAIL flow_label_key={pol.get('flow_label_key')!r}")
+assert pol.get("flow_decoder_conditioning") == "latent_only", (
+    f"RESUME_FLOW_FAIL flow_decoder_conditioning={pol.get('flow_decoder_conditioning')!r} -- the "
+    "checkpoint was trained with a different flow head than this script would continue with")
+
+# THE resume bug: lambda is a CLI arg, so it silently overrides what the checkpoint was trained at.
+ckpt_lam = pol.get("flow_decoder_weight")
+assert ckpt_lam is not None, "RESUME_LAMBDA_FAIL checkpoint config carries no flow_decoder_weight"
+assert abs(float(lam) - float(ckpt_lam)) <= 1e-12 * max(1.0, abs(float(ckpt_lam))), (
+    f"RESUME_LAMBDA_FAIL LAMBDA={float(lam):.6e} != the checkpoint's committed "
+    f"flow_decoder_weight={float(ckpt_lam):.6e}. Resuming at a different weight produces a "
+    "two-regime training history that no downstream artifact records. Pass the original lambda.")
+print(f"RESUME_LAMBDA_CHECK_OK lambda={float(ckpt_lam):.6e} unchanged across the resume")
+
+man = Path(flow_pool) / "flow_manifest.json"
+assert man.is_file(), f"RESUME_ARTIFACT_FAIL no flow_manifest.json under {flow_pool}"
+got = hashlib.md5(man.read_bytes()).hexdigest()
+assert got == exp_manifest_md5, (
+    f"RESUME_ARTIFACT_FAIL manifest md5 {got} != pinned {exp_manifest_md5} -- the flow pool "
+    "changed under a run that is being continued")
+print(f"RESUME_ARTIFACT_CHECK_OK manifest md5 {got}")
+print("RESUME_GUARDS_OK")
+PYEOF
+fi
+
 
 "$ENV_DIR/bin/accelerate" launch --multi_gpu --num_processes "$NPROC" --mixed_precision bf16 \
   -m lerobot.scripts.lerobot_train \
