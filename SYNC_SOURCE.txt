@@ -35,9 +35,17 @@ divergences_from_reference=(recorded in the brain page mimicgen-flow-baseline)
 # where <shortcommit> is the last commit touching src/ (check: git diff <commit> -- src/ is
 # empty). Cut a NEW snapshot if src/ changes.
 
-[deployed] 2026-08-25
-snapshot=/gpfs/projects/ehpc637/oliver_hausdoerfer/code/lerobot_policy_lam_plain_flow_c895cae_20260825
-commit=c895cae (last commit touching src/; `git diff c895cae -- src/` empty at deploy time)
-bundle=/gpfs/projects/ehpc637/oliver_hausdoerfer/sbatch/mimicgen_xemb_v1_2frame_flow
+[deployed] 2026-08-25  (CURRENT -- the latent-only arm; this is the one to run)
+snapshot=/gpfs/projects/ehpc637/oliver_hausdoerfer/code/lerobot_policy_lam_plain_flow_1a4978e_20260825
+commit=1a4978e (last commit touching src/; `git diff 1a4978e -- src/` empty at deploy time)
+bundle=/gpfs/projects/ehpc637/oliver_hausdoerfer/sbatch/mimicgen_xemb_v1_2frame_flow_zo
 pool=/gpfs/scratch/ehpc637/oliver_hausdorfer/cache/huggingface/lerobot/mimicgen_allemb_frontside_flowraft32
 verified_on_cluster=tests/forward_fingerprint.py gate-off == 6.261017322540e-01 / 99306
+
+[superseded] 2026-08-25, renamed 2026-08-26
+snapshot=/gpfs/projects/ehpc637/oliver_hausdoerfer/code/lerobot_policy_lam_plain_flow_c895cae_20260825
+bundle=/gpfs/projects/ehpc637/oliver_hausdoerfer/sbatch/SUPERSEDED_frame_cond_DO_NOT_RUN_2frame_flow
+why=frame_plus_latent conditioning (flow head also reads the detached first frame) -- NOT LAOF.
+    Kept as the ready-to-run control for that A/B; also off-protocol (predates the lambda band
+    check, the resume guards and the SEED/CKPT asserts). Renamed so RUN_SET no longer resolves:
+    it now exits at `test -f "$CONFIG_PATH"` before training. See its DO_NOT_RUN.md.

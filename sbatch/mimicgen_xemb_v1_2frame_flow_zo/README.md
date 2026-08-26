@@ -82,14 +82,14 @@ Total ≈ 23 h cluster (~53 GPU-h) + ~5 h st-07 eval, plus the one-off data arti
    and `FLOW_CODE_STEM` / `FILL_ME_SNAPSHOT` = the deployed snapshot dir name.
 4. **Calibrate** → `LAMBDA` for stage 2.
 
-## Deployment (nothing here is deployed or submitted yet)
+## Deployment (deployed 2026-08-25 to the `_zo` paths below; NOT submitted)
 
 ```bash
 # 1. code snapshot  (<sha> = last commit touching src/;  git diff <sha> -- src/  must be empty)
 rsync -a ~/project_repos/lerobot_policy_lam_plain_flow/ \
   alogin2.bsc.es:/gpfs/projects/ehpc637/oliver_hausdoerfer/code/lerobot_policy_lam_plain_flow_<sha>_<YYYYMMDD>/
 # 2. this sbatch dir
-rsync -a <this dir>/ alogin2.bsc.es:/gpfs/projects/ehpc637/oliver_hausdoerfer/sbatch/mimicgen_xemb_v1_2frame_flow/
+rsync -a <this dir>/ alogin2.bsc.es:/gpfs/projects/ehpc637/oliver_hausdoerfer/sbatch/mimicgen_xemb_v1_2frame_flow_zo/
 # 3. the flow pool (~26 GB, via transfer1)
 bash conversion/builds/transfer_pools_to_mn5.sh mimicgen_allemb_frontside_flowraft32
 #    + put manifest.json in the pool root as flow_manifest.json (FLOW_ARTIFACT_CHECK reads it there)

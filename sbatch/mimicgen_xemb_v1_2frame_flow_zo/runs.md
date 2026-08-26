@@ -4,9 +4,14 @@ Registry for this arm. One section per stage; fill job ids, wall-clock and MaxRS
 Comparator throughout: arm A `43611696` (teacher, probe 0.4999) → `43630801` (policy,
 PANDA10 0.182 / 0.190 / 0.200 @40/60/80k, Table-I 6-task@60k 31.0).
 
-⚠ **Nothing in this arm has been submitted.** As of 2026-08-24 the code, guards, sbatch scripts
-and the data artifact exist and are verified locally; the bundle still carries its `FILL_ME_`
-sentinels by design (see README → *The FILL_ME procedure*).
+⚠ **Nothing in this arm has been submitted.** As of 2026-08-26 the code, guards, sbatch scripts
+and the data artifact exist, are verified, and are **deployed** to the cluster; the `FILL_ME_`
+sentinels are all filled and `dryrun_guards.sh` passes in cluster mode with 9/9 negative controls.
+The arm is submission-ready and waiting on a human go.
+
+⚠ **Launch only from `mimicgen_xemb_v1_2frame_flow_zo`.** The frame-conditioned build was
+renamed to `SUPERSEDED_frame_cond_DO_NOT_RUN_2frame_flow` on 2026-08-26 and now dies on a missing
+`CONFIG_PATH` if launched; see its `DO_NOT_RUN.md`.
 
 ---
 
