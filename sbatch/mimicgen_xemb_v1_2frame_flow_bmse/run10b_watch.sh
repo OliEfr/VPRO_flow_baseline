@@ -32,14 +32,20 @@ if ! ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" true 2>/dev/null; then
 fi
 
 # ---------- 2. is the slurm controller up? ----------
-SINFO=$(ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" \
-  'sinfo -h -o "%P %a" 2>&1 | head -3' 2>/dev/null)
-if echo "$SINFO" | grep -qi "Unable to contact\|slurm_load\|error"; then
-  say "STATUS=SLURM_DOWN  controller unreachable (login node is up)"
-  say "  detail: $(echo "$SINFO" | head -1)"
+# ⚠ DO NOT probe with `sinfo`. On this cluster node-info queries are DENIED for our account
+# ("slurm_load_node: Access/permission denied") whether the controller is up or not, so an
+# sinfo-based probe reports SLURM_DOWN forever and this watcher would never submit. That is
+# exactly what happened on 2026-09-02: the first version used sinfo and matched /slurm_load/,
+# which conflated three distinct states -- controller absent, query denied, controller fine.
+# `scontrol ping` is the authoritative liveness check; squeue succeeding is the practical one.
+# ***A liveness probe must test the thing you need, and must not treat "denied" as "absent".***
+PING=$(ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" 'scontrol ping 2>&1 | head -2' 2>/dev/null)
+if ! echo "$PING" | grep -q "Slurmctld(primary).*is UP"; then
+  say "STATUS=SLURM_DOWN  controller not answering scontrol ping"
+  say "  detail: $(echo "$PING" | head -1)"
   exit 0
 fi
-say "STATUS=SLURM_UP  partitions: $(echo "$SINFO" | tr '\n' ' ')"
+say "STATUS=SLURM_UP  $(echo "$PING" | head -1)"
 
 # ---------- 3. our jobs (full username, never a truncated column) ----------
 Q=$(ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" \
