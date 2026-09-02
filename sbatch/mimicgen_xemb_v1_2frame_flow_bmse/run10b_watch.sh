@@ -89,13 +89,28 @@ ALREADY=$(echo "$Q" | grep -c 'mgxemb_bmse_calib\|mgxemb_lam_bmse' || true)
 HAVE_LAMBDA=$(ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" \
   "[ -f $B/CALIB_LAMBDA_COMMIT.txt ] && cat $B/CALIB_LAMBDA_COMMIT.txt || echo NONE" 2>/dev/null)
 
+# Has the teacher ALREADY finished? Without this the gate falls back to CALIBRATED once the
+# teacher leaves the queue and cheerfully tells you to submit a teacher that already ran.
+# A gate that is only correct for part of the lifecycle starts lying at the handover.
+TEACHER_DONE=$(ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" \
+  'sacct -n -X --name=mgxemb_lam_bmse --format=JobID,State,Elapsed 2>/dev/null | grep -c COMPLETED' \
+  2>/dev/null | tr -d '[:space:]')
+TEACHER_DONE=${TEACHER_DONE:-0}
+
 if [ "$ALREADY" -gt 0 ]; then
   say "GATE=ALREADY_QUEUED  run10b stage 1/2 is already in the queue — not submitting"
+elif [ "$TEACHER_DONE" != "0" ]; then
+  say "GATE=TEACHER_DONE  the 70k teacher has COMPLETED ($TEACHER_DONE run/s); lambda was $HAVE_LAMBDA"
+  say "  NEXT: export @070000, then the probe. THE PRE-REGISTERED GATE IS AT THE PROBE:"
+  say "    run10-mg gave MLP +0.0578 / ridge -0.0187. A well-shaped objective should make the"
+  say "    latent MORE linearly readable, so if RIDGE moves UP the diagnosis is confirmed;"
+  say "    if ridge falls again, STOP before graft/policy and save the remaining ~45 GPU-h."
+  say "  Also read flow_loss vs flow_loss_zero across the run (it sat AT the floor at 2k)."
 elif [ "$HAVE_LAMBDA" != "NONE" ]; then
   say "GATE=CALIBRATED  lambda receipt exists: $HAVE_LAMBDA"
   say "  NEXT IS A HUMAN DECISION: submit the 70k teacher with"
-  say "    sbatch --export=ALL,LAMBDA=<value> train_lam_flow.sh"
-  say "  and read g_cos at 2k/9k/22k/36k (the local smoke started at -0.278; run10-mg ran positive)."
+  say "    sbatch --export=ALL,LAMBDA=\$(cat CALIB_LAMBDA_COMMIT.txt) train_lam_flow.sh"
+  say "  (read lambda FROM THE RECEIPT, never retyped — that is what the 0.33x-3x band guards)"
 elif [ "$SUBMIT" = "1" ]; then
   say "GATE=SUBMITTING stage 1 (lambda calibration, ~1-2 GPU-h)"
   OUT=$(ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" \
