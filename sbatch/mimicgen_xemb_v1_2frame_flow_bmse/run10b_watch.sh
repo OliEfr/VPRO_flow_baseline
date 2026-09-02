@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# run10b (bmse) health watcher + submit gate.  Read-only UNLESS --submit is passed.
+#
+# Usage:
+#   bash run10b_watch.sh            # health report only, never submits
+#   bash run10b_watch.sh --submit   # additionally submit stage 1 if, and only if, it is safe
+#
+# Durable on purpose: CronCreate jobs are session-only, but a 53 GPU-h chain outlives any
+# session. This script is the logic; the cron is only a trigger. It is also safe to run by hand
+# or from a system crontab.
+#
+# ⚠ Two traps this script exists to avoid, both hit for real on 2026-09-02:
+#   - $SCRATCH is EMPTY in a non-interactive ssh, so every path here is literal. Relying on it
+#     made a present 25 GB pool look missing.
+#   - squeue's %.8u TRUNCATES the username; never identify ownership from a truncated column.
+set -uo pipefail
+
+H=alogin2.bsc.es
+R=/gpfs/projects/ehpc637/oliver_hausdoerfer
+SCR=/gpfs/scratch/ehpc637/oliver_hausdorfer
+B=$R/sbatch/mimicgen_xemb_v1_2frame_flow_bmse
+SLOG=$SCR/runs_lerobot/outputs/slurm
+SUBMIT=0
+[ "${1:-}" = "--submit" ] && SUBMIT=1
+
+say() { echo "[$(date -u +%FT%TZ)] $*"; }
+
+# ---------- 1. can we reach the login node at all? ----------
+if ! ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" true 2>/dev/null; then
+  say "STATUS=UNREACHABLE  login node $H did not answer — nothing to do this tick"
+  exit 0
+fi
+
+# ---------- 2. is the slurm controller up? ----------
+SINFO=$(ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" \
+  'sinfo -h -o "%P %a" 2>&1 | head -3' 2>/dev/null)
+if echo "$SINFO" | grep -qi "Unable to contact\|slurm_load\|error"; then
+  say "STATUS=SLURM_DOWN  controller unreachable (login node is up)"
+  say "  detail: $(echo "$SINFO" | head -1)"
+  exit 0
+fi
+say "STATUS=SLURM_UP  partitions: $(echo "$SINFO" | tr '\n' ' ')"
+
+# ---------- 3. our jobs (full username, never a truncated column) ----------
+Q=$(ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" \
+  'squeue -u $(whoami) -h -o "%i|%j|%T|%M|%L|%R" 2>/dev/null' 2>/dev/null)
+if [ -z "$Q" ]; then
+  say "JOBS=none queued or running"
+else
+  say "JOBS:"
+  echo "$Q" | while IFS='|' read -r id name state elapsed left reason; do
+    printf '    %-10s %-28s %-10s elapsed=%-10s left=%-10s %s\n' \
+      "$id" "$name" "$state" "$elapsed" "$left" "$reason"
+  done
+fi
+
+# ---------- 4. health of RUNNING jobs: are their logs still moving? ----------
+RUNNING=$(echo "$Q" | awk -F'|' '$3=="RUNNING"{print $1"|"$2}')
+if [ -n "$RUNNING" ]; then
+  echo "$RUNNING" | while IFS='|' read -r id name; do
+    INFO=$(ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" "
+      f=\$(ls -t $SLOG/${id}_*.out $SLOG/${id}_*.err 2>/dev/null | head -1)
+      if [ -z \"\$f\" ]; then echo 'NOLOG'; else
+        age=\$(( \$(date +%s) - \$(stat -c %Y \"\$f\") ))
+        echo \"AGE=\$age\"
+        grep -oE 'FLOW_DIAG step=[0-9]+ [^\\\"]*' \"\$f\" 2>/dev/null | tail -1
+        grep -oE 'grdn:[0-9.]+|latent_std[= ][0-9.]+|smpl:[0-9KM.]+' \"\$f\" 2>/dev/null | tail -3 | tr '\n' ' '
+        grep -ciE 'traceback|CUDA out of memory|srun: error|NCCL.*error|Killed' \"\$f\" 2>/dev/null \
+          | sed 's/^/ERRHITS=/'
+      fi" 2>/dev/null)
+    AGE=$(echo "$INFO" | grep -oE 'AGE=[0-9]+' | cut -d= -f2)
+    ERR=$(echo "$INFO" | grep -oE 'ERRHITS=[0-9]+' | cut -d= -f2)
+    say "  HEALTH $id ($name):"
+    [ -n "${AGE:-}" ] && say "    log last written ${AGE}s ago$([ "${AGE:-0}" -gt 3600 ] && echo '  ⚠ STALLED >1h — investigate')"
+    echo "$INFO" | grep -E 'FLOW_DIAG|grdn:|smpl:' | sed 's/^/      /'
+    [ "${ERR:-0}" != "0" ] && say "    ⚠ ${ERR} error signature(s) in the log — READ IT"
+    echo "$INFO" | grep -q NOLOG && say "    ⚠ no slurm log found yet"
+  done
+fi
+
+# ---------- 5. the submit gate ----------
+ALREADY=$(echo "$Q" | grep -c 'mgxemb_bmse_calib\|mgxemb_lam_bmse' || true)
+HAVE_LAMBDA=$(ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" \
+  "[ -f $B/CALIB_LAMBDA_COMMIT.txt ] && cat $B/CALIB_LAMBDA_COMMIT.txt || echo NONE" 2>/dev/null)
+
+if [ "$ALREADY" -gt 0 ]; then
+  say "GATE=ALREADY_QUEUED  run10b stage 1/2 is already in the queue — not submitting"
+elif [ "$HAVE_LAMBDA" != "NONE" ]; then
+  say "GATE=CALIBRATED  lambda receipt exists: $HAVE_LAMBDA"
+  say "  NEXT IS A HUMAN DECISION: submit the 70k teacher with"
+  say "    sbatch --export=ALL,LAMBDA=<value> train_lam_flow.sh"
+  say "  and read g_cos at 2k/9k/22k/36k (the local smoke started at -0.278; run10-mg ran positive)."
+elif [ "$SUBMIT" = "1" ]; then
+  say "GATE=SUBMITTING stage 1 (lambda calibration, ~1-2 GPU-h)"
+  OUT=$(ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" \
+    "cd $B && sbatch calibrate_lambda_flow.sh" 2>&1)
+  say "  sbatch: $OUT"
+else
+  say "GATE=READY  slurm is up and nothing is queued; re-run with --submit to launch stage 1"
+fi

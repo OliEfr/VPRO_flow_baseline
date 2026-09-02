@@ -1,5 +1,41 @@
 # run10b (bmse) — run registry
 
+## Deployment, 2026-09-02 — DEPLOYED AND GREEN, NOT YET SUBMITTED
+
+| what | where |
+|---|---|
+| code snapshot | `$WD/code/lerobot_policy_lam_plain_flow_3da8dc0_20260902` |
+| sbatch bundle | `$WD/sbatch/mimicgen_xemb_v1_2frame_flow_bmse` |
+| flow pool | `$SCRATCH/cache/huggingface/lerobot/mimicgen_allemb_frontside_flowraft32` — **run10-mg's, reused unchanged** (25 GB + `flow_manifest.json`); same target artifact, only the loss shape differs, so no transfer |
+
+Additive only: two NEW paths, `_zo` byte-untouched. Verified post-rsync that the **deployed**
+package really contains the lever (`flow_loss_shape` ×9 in `configuration_lam.py`, `bounded_mse`
+×3 in `core_model.py`) — because the failure this arm most needed to avoid is an older snapshot
+silently ignoring the key.
+
+⚠ **Deployed from the WORKTREE, not `~/project_repos/lerobot_policy_lam_plain_flow/`.** That
+checkout sits on stale `main` (the frame-conditioned generation) and contains no `bounded_mse` at
+all. The README's route named the shared checkout *and* `_zo`'s cluster directory; both corrected
+in the same commit as the deployment. ***That is the third time this bundle's written route
+pointed at the wrong artifact — cloning a bundle clones its documentation.***
+
+**`LOCAL=0 dryrun_guards.sh` on `alogin2`: `DRYRUN_ALL_GUARDS_PASSED` — 24 OK / 0 FAIL / 3 SKIP.**
+The 3 skips are the documented st-07-only checks (arm A's source dir, arm A's mix,
+`forward_fingerprint.py`) — the ones deliberately converted from permanent-FAIL to SKIP on
+2026-08-25, since *a gate that can never be green is not a gate*. 11 negative controls rejected,
+including both new shape ones. **`LABELER_MD5` matches the deployed labeler
+(`f3a4d7d7171dc701047e48b8cddb2afa`)** — the constant that was wrong on run10-mg and would have
+killed stage 3 *after* the 5h30m teacher.
+
+**NOT SUBMITTED: the MN5 slurm controller is down** (`slurm_load_partitions: Unable to contact
+slurm controller (connect failure)`; the login node answers). Armed instead:
+`laof-sr-regression-20260902-evidence/run10b_watch.sh` — a durable health/submit gate that
+auto-submits stage-1 calibration when the controller returns, reports per-job log staleness and
+error signatures, and stops at the λ receipt rather than spending the 22 GPU-h teacher unasked.
+Two traps it hard-codes around, both hit for real today: **`$SCRATCH` is EMPTY over
+non-interactive ssh** (made a present 25 GB pool look missing) and **`squeue`'s `%.8u` truncates
+the username** (made our own queued jobs look like a colleague's).
+
 ## Local receipts (st-07, before any cluster submission)
 
 **Production-width smoke, 2026-09-02.** dim 1024 / depth 8 / 256², real flow pool, bf16, 60 steps,
