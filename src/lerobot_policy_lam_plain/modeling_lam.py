@@ -73,15 +73,21 @@ class LAMPolicy(PreTrainedPolicy):
             flow_decoder_conditioning=getattr(
                 config, "flow_decoder_conditioning", "frame_plus_latent"
             ),
+            flow_loss_shape=getattr(config, "flow_loss_shape", "smooth_l1"),
+            flow_clip_px=getattr(config, "flow_clip_px", 0.0),
         )
         if getattr(config, "use_flow_decoder", False):
+            # The shape and clip are printed because lambda is NOT transferable across shapes:
+            # a run whose log does not name its objective cannot be compared to one that does.
             print(
                 "FLOW_DECODER ON: "
                 f"label_key={config.flow_label_key} "
                 f"norm_scale={config.flow_norm_scale:.6e} "
                 f"weight={config.flow_decoder_weight:.6e} "
                 f"diagnostics={config.flow_diagnostics} "
-                f"conditioning={getattr(config, 'flow_decoder_conditioning', 'frame_plus_latent')}",
+                f"conditioning={getattr(config, 'flow_decoder_conditioning', 'frame_plus_latent')} "
+                f"loss_shape={getattr(config, 'flow_loss_shape', 'smooth_l1')} "
+                f"clip_px={getattr(config, 'flow_clip_px', 0.0):.4f}",
                 flush=True,
             )
         if getattr(config, "compile_model", False):

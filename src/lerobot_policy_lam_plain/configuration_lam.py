@@ -8,6 +8,8 @@ from lerobot.optim.schedulers import CosineDecayWithWarmupSchedulerConfig
 
 # Accepted values for LAMConfig.flow_decoder_conditioning (see the field's comment).
 _FLOW_CONDITIONING_CHOICES = frozenset({"latent_only", "frame_plus_latent"})
+# Accepted values for LAMConfig.flow_loss_shape (see the field's comment).
+_FLOW_LOSS_SHAPE_CHOICES = frozenset({"smooth_l1", "bounded_mse"})
 
 
 @PreTrainedConfig.register_subclass("lam_plain")
@@ -95,6 +97,37 @@ class LAMConfig(PreTrainedConfig):
     #                          target, so the latent is largely bypassed. Kept as the control
     #                          for the calibration A/B, NOT as the arm's configuration.
     flow_decoder_conditioning: str = "frame_plus_latent"
+    # SHAPE of the flow objective. Measured 2026-09-02 to be the divergence from LAOF that
+    # actually matters -- see the knob ablation in wiki/mimicgen-flow-baseline.md. Held as a
+    # config choice (not a rewrite) so run10-mg stays exactly reproducible.
+    #   "smooth_l1"   -- run10-mg as shipped. smooth_l1(beta=0.1) on target/flow_norm_scale,
+    #                    UNBOUNDED. Saturates at +-1 above beta, so 68.5% of the gradient mass
+    #                    lands on the 89.6% of cells carrying <0.5 px -- the SIGN of sub-pixel
+    #                    RAFT/AV1 noise in a static scene -- and the static region's penalty
+    #                    cancels 88.7% of what an 8-d code gains on the arm. Achievable
+    #                    nonlinear-8 fit of the target: 46.8% below the mean-field floor.
+    #   "bounded_mse" -- LAOF's shape. The target's MAGNITUDE is clipped at flow_clip_px with
+    #                    DIRECTION preserved (their Eq. 3 m_norm = min(1, m / (sigma*sqrt(H^2+W^2))))
+    #                    and rescaled into [-1, 1]; the head is tanh-bounded to match (theirs is
+    #                    tanh(.)/2 against a [-0.5, 0.5] target); loss is MSE. Achievable
+    #                    nonlinear-8 fit: 77.0%, vs 80.3% for their full HSV encoding -- i.e. this
+    #                    recovers essentially all of the gap, and the HSV/hue rendering itself
+    #                    contributes nothing measurable on a static-camera robot pool.
+    # NOTE unclipped MSE scores marginally HIGHER on that ceiling (79.2%) and is rejected on
+    # optimization grounds, not fit: this target reaches 70.4 px, so unclipped squared error puts
+    # ~1800 on single cells against a global grad-clip of 1.0, silently discarding any batch that
+    # contains an outlier. Bounded is also the faithful port.
+    # ⚠ flow_decoder_weight is NOT transferable across shapes -- the gradient scale changes
+    # completely, so lambda must be re-calibrated for bounded_mse.
+    flow_loss_shape: str = "smooth_l1"
+    # Magnitude clip for "bounded_mse", in PIXELS at the flow target's native scale, before
+    # flow_norm_scale (which bounded_mse does not use -- the clip is the normalizer).
+    # 3.62 px = LAOF's PROCGEN sigma=0.01 at our 256-px diagonal (sigma*sqrt(256^2+256^2)), and the
+    # value the knob ablation actually measured. ⚠ Deliberately NOT their LIBERO sigma=0.05
+    # (18.1 px): our flow is stride-5 and several times larger in magnitude than their stride-1
+    # flow, and at 18.1 px nothing in this artifact clips at all (p99 = 11.8 px), which collapses
+    # bounded_mse back into the unclipped variant this field exists to avoid.
+    flow_clip_px: float = 0.0
 
     optimizer_lr: float = 1e-4
     optimizer_betas: tuple[float, float] = (0.9, 0.999)
@@ -168,6 +201,25 @@ class LAMConfig(PreTrainedConfig):
                 f"flow_decoder_conditioning must be one of {sorted(_FLOW_CONDITIONING_CHOICES)}, "
                 f"got {self.flow_decoder_conditioning!r}. 'latent_only' is the LAOF-faithful "
                 "setting; 'frame_plus_latent' lets the head read the first frame and is a control."
+            )
+        if self.flow_loss_shape not in _FLOW_LOSS_SHAPE_CHOICES:
+            raise ValueError(
+                f"flow_loss_shape must be one of {sorted(_FLOW_LOSS_SHAPE_CHOICES)}, "
+                f"got {self.flow_loss_shape!r}."
+            )
+        # Fail closed, exactly like flow_decoder_weight: bounded_mse without a clip is the
+        # unclipped variant the field exists to avoid, and it would look identical in every log.
+        if self.flow_loss_shape == "bounded_mse" and not self.flow_clip_px > 0.0:
+            raise ValueError(
+                f"flow_clip_px must be > 0 when flow_loss_shape is 'bounded_mse', got "
+                f"{self.flow_clip_px}. 3.62 px is the measured value for this artifact; see the "
+                "field comment before choosing anything else."
+            )
+        if self.flow_loss_shape == "smooth_l1" and self.flow_clip_px != 0.0:
+            raise ValueError(
+                f"flow_clip_px is only meaningful for flow_loss_shape='bounded_mse'; got "
+                f"{self.flow_clip_px} with shape 'smooth_l1'. Leave it at 0.0 so a stale clip "
+                "cannot sit unused in a config and be mistaken for an active one."
             )
         if len(self._selected_future_offsets()) != 1:
             raise ValueError(

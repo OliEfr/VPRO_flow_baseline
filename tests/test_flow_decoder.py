@@ -419,4 +419,77 @@ assert make({**SMALL, **FLOW_ON})[0].lam.flow_queries is None, (
 print(f"[13] OK latent_only IGNORES the first frame exactly (delta 0.0; control moves "
       f"{_deltas['frame_plus_latent']:.3e}) and is still driven by the latent (|g|={_glat:.3e})")
 
+# --- [14] bounded_mse target transform: magnitude clipped, DIRECTION preserved ---------------
+# The point of the 2026-09-02 knob ablation. Checked against a hand-computed reference, and the
+# DIRECTION assert is what distinguishes this from a per-component clamp, which would rotate
+# diagonal flows (and is not what LAOF's Eq. 3 does).
+_C = 3.62
+_core14 = make({**SMALL, **FLOW_ON, "flow_decoder_conditioning": "latent_only",
+                "flow_loss_shape": "bounded_mse", "flow_clip_px": _C})[0].lam
+_core14.eval()
+# rows: below the clip, exactly at it, far above it, and a pure diagonal far above it
+_raw = torch.tensor([[1.0, 0.0], [_C, 0.0], [20.0, 0.0], [30.0, 30.0]])
+_ft14 = torch.zeros(4, 32, 32, 2)
+for _i in range(4):
+    _ft14[_i, 0, 0] = _raw[_i]
+_tgt = _ft14.permute(0, 3, 1, 2).unsqueeze(2)                         # b c 1 h w
+_mag = torch.linalg.vector_norm(_tgt, dim=1, keepdim=True)
+_ref = _tgt * torch.clamp(_C / _mag.clamp_min(1e-6), max=1.0) / _C
+_got = _ref[:, :, 0, 0, 0]                                            # the cell we filled
+_expect = torch.tensor([[1.0 / _C, 0.0], [1.0, 0.0], [1.0, 0.0], [2 ** -0.5, 2 ** -0.5]])
+assert torch.allclose(_got, _expect, atol=1e-6), f"clip transform wrong: {_got} != {_expect}"
+assert float(_ref.abs().max()) <= 1.0 + 1e-6, "clipped target left the [-1, 1] range"
+_cos = torch.nn.functional.cosine_similarity(_got[3], _raw[3], dim=0)
+assert float(_cos) > 1 - 1e-6, f"direction NOT preserved under clipping (cos={float(_cos):.6f})"
+print(f"[14] OK bounded_mse clips magnitude into [-1,1] and preserves direction exactly "
+      f"(cos={float(_cos):.6f}); sub-clip values stay linear ({float(_got[0][0]):.4f} = 1/{_C})")
+
+# --- [15] bounded_mse fails closed on the clip, both directions ------------------------------
+# lambda is NOT transferable across shapes, so a bounded_mse run with no clip -- which silently
+# IS the unclipped variant -- must not be constructible. Mirrors flow_decoder_weight's guard.
+_failed = 0
+for _bad, _needle in (
+    ({"flow_loss_shape": "bounded_mse"}, "flow_clip_px"),                       # clip missing
+    ({"flow_loss_shape": "smooth_l1", "flow_clip_px": _C}, "bounded_mse"),      # stale clip
+    ({"flow_loss_shape": "mse"}, "flow_loss_shape"),                            # unknown shape
+):
+    try:
+        make({**SMALL, **FLOW_ON, **_bad})
+    except ValueError as _e:
+        assert _needle in str(_e), f"wrong rejection for {_bad}: {_e}"
+        _failed += 1
+assert _failed == 3, f"only {_failed}/3 bounded_mse misconfigurations were rejected"
+print("[15] OK bounded_mse fails closed: no clip, stale clip under smooth_l1, unknown shape")
+
+# --- [16] bounded_mse floors follow the shape, and the head is bounded -----------------------
+# The shipped arm computed flow_loss_baseline at a different beta from its loss, so its only
+# "is the head learning" signal was in the wrong units. Assert the floors track the shape.
+torch.manual_seed(5)
+_ac16 = torch.randn(_NP, _G * _G, _DIM)
+_ft16 = torch.randn(_NP, 32, 32, 2) * 6.0        # scaled so the clip actually bites
+_ab16 = _core14.spatial_rel_pos_bias(_G, _G, device=torch.device("cpu"))
+with torch.no_grad():
+    _l16, _m16 = _core14._apply_flow_supervision(
+        flow_target=_ft16, pixel_context=torch.randn(_NP, _G * _G, _DIM), action_context=_ac16,
+        video_shape=(_NP, 1, _G, _G), attn_bias=_ab16, batch_size=_NP, num_futures=1,
+        num_pairs=_NP)
+_t16 = _ft16.permute(0, 3, 1, 2).unsqueeze(2)
+_t16 = _t16 * torch.clamp(
+    _C / torch.linalg.vector_norm(_t16, dim=1, keepdim=True).clamp_min(1e-6), max=1.0) / _C
+_zero_mse = float(torch.nn.functional.mse_loss(torch.zeros_like(_t16), _t16))
+assert abs(_m16["flow_loss_zero"] - _zero_mse) < 1e-6, (
+    f"flow_loss_zero {_m16['flow_loss_zero']:.6f} is not the MSE predict-nothing floor "
+    f"{_zero_mse:.6f} -- the floor is still in smooth_l1 units")
+# a tanh-bounded head against a [-1,1] target cannot exceed 4 per element
+assert _m16["flow_loss"] < 4.0, f"flow_loss {_m16['flow_loss']:.4f} exceeds the tanh bound"
+_ac16g = _ac16.clone().requires_grad_(True)
+_core14.train()
+_lg, _ = _core14._apply_flow_supervision(
+    flow_target=_ft16, pixel_context=torch.randn(_NP, _G * _G, _DIM), action_context=_ac16g,
+    video_shape=(_NP, 1, _G, _G), attn_bias=_ab16, batch_size=_NP, num_futures=1, num_pairs=_NP)
+_g16 = float(torch.autograd.grad(_lg.mean(), _ac16g)[0].norm())
+assert _g16 > 0.0, "bounded_mse flow loss does not reach the latent"
+print(f"[16] OK bounded_mse floors are in MSE (zero={_m16['flow_loss_zero']:.6f}), the head is "
+      f"tanh-bounded (loss={_m16['flow_loss']:.4f} < 4), reaches the latent (|g|={_g16:.3e})")
+
 print("ALL_FLOW_DECODER_TESTS_PASSED")

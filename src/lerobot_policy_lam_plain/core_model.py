@@ -73,6 +73,8 @@ class PlainLAMModel(nn.Module):
         flow_decoder_weight: float = 0.0,
         flow_diagnostics: bool = False,
         flow_decoder_conditioning: str = "frame_plus_latent",
+        flow_loss_shape: str = "smooth_l1",
+        flow_clip_px: float = 0.0,
     ):
         super().__init__()
         if latent_ablation not in {"none", "permute_batch"}:
@@ -193,6 +195,8 @@ class PlainLAMModel(nn.Module):
         self.flow_decoder_weight = float(flow_decoder_weight)
         self.flow_diagnostics = flow_diagnostics
         self.flow_decoder_conditioning = flow_decoder_conditioning
+        self.flow_loss_shape = flow_loss_shape
+        self.flow_clip_px = float(flow_clip_px)
         self.flow_decoder = None
         self.flow_to_flow = None
         self.flow_queries = None
@@ -576,26 +580,55 @@ class PlainLAMModel(nn.Module):
         flow_pred = self.flow_to_flow(flow_decoded)  # (num_pairs, 2, 1, flow_h, flow_w)
 
         target = rearrange(flow_target, "b h w c -> b c 1 h w").to(flow_pred.dtype)
-        target = target / self.flow_norm_scale
 
-        per_pair = F.smooth_l1_loss(flow_pred, target, reduction="none", beta=0.1).mean(dim=(1, 2, 3, 4))
+        if self.flow_loss_shape == "bounded_mse":
+            # LAOF's objective shape (their Eq. 3 + MSE), which the 2026-09-02 knob ablation
+            # identified as the divergence that actually matters. Clip the MAGNITUDE and keep the
+            # DIRECTION -- per-component clamping would rotate large diagonal flows, which is not
+            # what they do and not what was measured.
+            #   m      = ||(u, v)||                       over the 2 channels
+            #   scaled = (u, v) * min(1, c/m) / c         in [-1, 1], direction preserved
+            # c is flow_clip_px in the target's native pixel units, so flow_norm_scale (the
+            # global-RMS normalizer) is deliberately NOT applied here: the clip IS the normalizer.
+            mag = torch.linalg.vector_norm(target, dim=1, keepdim=True)
+            shrink = torch.clamp(self.flow_clip_px / mag.clamp_min(1e-6), max=1.0)
+            target = target * shrink / self.flow_clip_px
+            # Bound the head to the target's range, as LAOF does (tanh(.)/2 against [-0.5, 0.5]).
+            # Leaving an unbounded Linear against a bounded target is the half-measure: the head
+            # can still emit large values early and eat the global grad clip.
+            pred = torch.tanh(flow_pred)
+            per_pair = F.mse_loss(pred, target, reduction="none").mean(dim=(1, 2, 3, 4))
+        else:
+            target = target / self.flow_norm_scale
+            pred = flow_pred
+            per_pair = F.smooth_l1_loss(pred, target, reduction="none", beta=0.1).mean(dim=(1, 2, 3, 4))
         flow_per_sample = rearrange(per_pair, "(b k) -> b k", b=batch_size, k=num_futures).mean(dim=1)
 
+        def _ref(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+            """The floors, in the SAME metric as the loss -- otherwise they carry no information.
+
+            That is not hypothetical: flow_loss_baseline shipped at PyTorch's default beta=1.0
+            against a beta=0.1 loss, so the arm's only "is the head learning" signal was in
+            different units from the thing it was compared to.
+            """
+            if self.flow_loss_shape == "bounded_mse":
+                return F.mse_loss(a, b, reduction="mean")
+            return F.smooth_l1_loss(a, b, reduction="mean", beta=0.1)
+
         with torch.no_grad():
-            # THE floor: predict no motion at all. It is also the OPTIMAL constant here --
-            # smooth_l1 at beta=0.1 is essentially L1, whose best constant predictor is the
-            # MEDIAN, and this target's median is ~0 (83.5% of normalized components are below
-            # 0.1). Batch-size independent and not fitted to the batch, so it is the honest gate:
-            # flow_loss must sit clearly below flow_loss_zero or the head has learned nothing.
-            zero_ref = F.smooth_l1_loss(torch.zeros_like(target), target, reduction="mean", beta=0.1)
-            # Predict-the-batch-mean, kept only as a descriptor and now at the SAME beta as the
-            # loss. It was previously computed at PyTorch's default beta=1.0 while the loss used
-            # beta=0.1, so the two were in different units and the comparison meant nothing.
-            # Even at matched beta it is NOT a floor: it is fitted in-sample, and measured on the
-            # real artifact it lands 4.3% BELOW predict-zero at batch 32 but 13.4% ABOVE it at
-            # batch 128. Read it against flow_loss_zero, never as the target to beat.
+            # THE floor: predict no motion at all. Under smooth_l1(beta=0.1) it is also the
+            # OPTIMAL constant (essentially L1, whose best constant is the MEDIAN, and this
+            # target's median is ~0). Under bounded_mse the optimal constant is the MEAN rather
+            # than the median, so predict-zero is a hair loose there -- but measured on the real
+            # artifact the mean field sits within a few percent of zero (the mean-field floor is
+            # 99.9% of the zero floor), so it remains the honest gate under both shapes.
+            # Batch-size independent and not fitted to the batch.
+            zero_ref = _ref(torch.zeros_like(target), target)
+            # Predict-the-batch-mean, kept only as a descriptor. NOT a floor: fitted in-sample,
+            # and measured on the real artifact it lands 4.3% BELOW predict-zero at batch 32 but
+            # 13.4% ABOVE it at batch 128. Read it against flow_loss_zero, never as a target.
             mean_target = target.mean(dim=0, keepdim=True).expand_as(target)
-            baseline = F.smooth_l1_loss(mean_target, target, reduction="mean", beta=0.1)
+            baseline = _ref(mean_target, target)
 
         metrics = {
             "flow_loss": float(per_pair.mean().detach().item()),
