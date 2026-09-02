@@ -129,13 +129,15 @@ EXPECT_FLOW_KEY=flow_labels.raft_dt5
 # precompute: flow_rms over all 3,119,561 valid rows, and the md5 of the manifest that records
 # which flow bytes those are. They are asserted against the deployed pool at run time, so a pool
 # rebuilt with different settings cannot silently train this arm.
-# FLOW_CODE_STEM is deliberately an UNFILLED `FILL_ME_bmse_snapshot` sentinel: run10b needs a NEW
-# snapshot, because run10-mg's deployed tree (..._flow_1a4978e_20260825) does not contain
-# flow_loss_shape at all -- and a config key an older package has never heard of is silently
-# ignored by getattr-tolerant construction, so this arm would have run the SMOOTH_L1 objective
-# while every log said bounded_mse. dryrun_guards.sh refuses while a FILL_ME_ remains.
-# SNAPSHOT_CHECK asserts at run time that the package actually loaded from the named tree, so
-# the filled value is a default, not a trusted claim. Override with FLOW_CODE_STEM=... .
+# FLOW_CODE_STEM was filled at deployment on 2026-09-02: the snapshot is
+# lerobot_policy_lam_plain_flow_3da8dc0_20260902 (3da8dc0 = the last commit touching src/).
+# It HAD to be a new snapshot. run10-mg's deployed tree (..._flow_1a4978e_20260825) has no
+# flow_loss_shape field at all, and a config key an older package has never heard of is silently
+# ignored by getattr-tolerant construction -- so pointing this at run10-mg's tree would have run
+# the SMOOTH_L1 objective while every log printed bounded_mse. SHAPE_CHECK therefore also asserts
+# that the LOADED package has the field, closing that from both sides instead of trusting this
+# default. SNAPSHOT_CHECK separately asserts the package really loaded from the named tree.
+# Override with FLOW_CODE_STEM=... to point at a different tree.
 EXPECT_FLOW_NORM_SCALE=1.650974
 EXPECT_MANIFEST_MD5=ef7609764363541adc7fddb16fc35c79
 EXPECT_POOL_EPISODES=10700
@@ -150,7 +152,7 @@ WD=/gpfs/projects/ehpc637/oliver_hausdoerfer
 SCRATCH=/gpfs/scratch/ehpc637/oliver_hausdorfer
 CODE_DIR=$WD/code
 LEROBOT_CODE_DIR=$CODE_DIR/lerobot_fork_6ca5209c_20260626
-POLICY_CODE_DIR=$CODE_DIR/${FLOW_CODE_STEM:-FILL_ME_bmse_snapshot}
+POLICY_CODE_DIR=$CODE_DIR/${FLOW_CODE_STEM:-lerobot_policy_lam_plain_flow_3da8dc0_20260902}
 SCRIPT_DIR=$WD/sbatch/$RUN_SET
 # Stage 1 writes this; LAMBDA_CHECK compares the hand-copied LAMBDA against it (0.33x-3x band).
 CALIB_LAMBDA_FILE=${CALIB_LAMBDA_FILE:-$SCRIPT_DIR/CALIB_LAMBDA_COMMIT.txt}

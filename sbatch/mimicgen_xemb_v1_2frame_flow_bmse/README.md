@@ -132,10 +132,11 @@ Total ≈ 23 h cluster (~53 GPU-h) + ~5 h st-07 eval, plus the one-off data arti
 ```bash
 # 1. code snapshot  (<sha> = last commit touching src/;  git diff <sha> -- src/  must be empty)
 rsync -a ~/project_repos/lerobot_policy_lam_plain_flow/ \
-  alogin2.bsc.es:/gpfs/projects/ehpc637/oliver_hausdoerfer/code/lerobot_policy_lam_plain_flow_<sha>_<YYYYMMDD>/
+  alogin2.bsc.es:/gpfs/projects/ehpc637/oliver_hausdoerfer/code/lerobot_policy_lam_plain_flow_3da8dc0_20260902/
 # 2. this sbatch dir
-rsync -a <this dir>/ alogin2.bsc.es:/gpfs/projects/ehpc637/oliver_hausdoerfer/sbatch/mimicgen_xemb_v1_2frame_flow_zo/
-# 3. the flow pool (~26 GB, via transfer1)
+rsync -a <this dir>/ alogin2.bsc.es:/gpfs/projects/ehpc637/oliver_hausdoerfer/sbatch/mimicgen_xemb_v1_2frame_flow_bmse/   # <-- run10b, NOT _zo
+# 3. the flow pool -- ALREADY ON MN5 from run10-mg and REUSED UNCHANGED (same target
+#    artifact; only the loss shape differs), so this step is a NO-OP for run10b:
 bash conversion/builds/transfer_pools_to_mn5.sh mimicgen_allemb_frontside_flowraft32
 #    + put manifest.json in the pool root as flow_manifest.json (FLOW_ARTIFACT_CHECK reads it there)
 # 4. verify on a login node

@@ -79,7 +79,7 @@ SCRATCH=/gpfs/scratch/ehpc637/oliver_hausdorfer
 CODE_DIR=$WD/code
 LEROBOT_CODE_DIR=$CODE_DIR/lerobot_fork_6ca5209c_20260626
 LATENT_ACTIONS_DIR=$CODE_DIR/lerobot_latent_actions
-POLICY_CODE_DIR=$CODE_DIR/${FLOW_CODE_STEM:-FILL_ME_bmse_snapshot}
+POLICY_CODE_DIR=$CODE_DIR/${FLOW_CODE_STEM:-lerobot_policy_lam_plain_flow_3da8dc0_20260902}
 SLURM_LOG_DIR=$SCRATCH/runs_lerobot/outputs/slurm
 
 # Whole frontside pool, NO episode filter -- episode idx == pooled IDs so the grafted output
