@@ -1,5 +1,53 @@
 # run10b (bmse) — run registry
 
+## Local receipts (st-07, before any cluster submission)
+
+**Production-width smoke, 2026-09-02.** dim 1024 / depth 8 / 256², real flow pool, bf16, 60 steps,
+single 4090, `batch_size=4` (reduced only to fit one 24 GB card; width, depth, resolution,
+objective and target are all production). Runner:
+`/home/admin_07/.claude/jobs/cc5612ba/tmp/bmse_smoke.sh`, mirroring
+`calibrate_lambda_flow.sh`'s own launcher. **Exit 0, no OOM, no traceback**, config honoured
+end to end:
+
+```
+FLOW_DECODER ON: norm_scale=1.650974e+00 weight=1.000000e-03 diagnostics=True
+                 conditioning=latent_only loss_shape=bounded_mse clip_px=3.6200
+FLOW_DIAG step=50 g_recon=1.680479e-05 g_flow=4.065150e-04 lambda_balanced=4.133866e-02
+                  flow_loss=8.078618e-02 g_cos=-0.277648
+                  flow_loss_zero=4.572918e-02 flow_loss_baseline=3.856735e-02
+```
+
+First execution of the tanh-bounded head and the learned query stream at production width under
+this objective — the unit tests run a dim-32 toy.
+
+**λ lands in the same range as run10-mg's, which was not obvious.** Smoke-to-smoke at the same
+step: `lambda_balanced` **4.13e-02** (bmse) vs **4.57e-02** (run10-mg's own full-size smoke). So
+although λ is *formally* not transferable across shapes, the balanced value happens to sit within
+~10%, and the committed value should land near run10-mg's 1.5085e-03 order. ⚠ **This does not
+license skipping calibration:** one batch-4 reading at step 50, and run10-mg's own λ drifted ~24×
+across its calibration window.
+
+⚠⚠ **`g_cos = −0.278` is the number to watch.** run10-mg's full-size smoke read **−0.035** at the
+same step, and its real 70k run then ran `g_cos` **positive throughout** — the smooth_l1 auxiliary
+ended up pulling the latent *with* reconstruction, i.e. this project's "reinforces what pixel
+recon already learns, so it adds little" case. bounded_mse starts **~8× more negative**: asking
+the latent for something reconstruction does not want. On this project's own reading of `g_cos`
+that is the *interesting* regime (a genuinely independent direction) rather than the inert one —
+and it is also the destructive-interference regime. **Read `g_cos` at 2k/9k/22k/36k in the real
+teacher run, not only at the end.** One early batch-4 reading is a flag, not a finding.
+
+Also as predicted in the package comment: under MSE the *mean field* beats predict-zero
+(`baseline` 3.86e-02 < `zero` 4.57e-02), where under smooth_l1 the two sat within 0.1%. At batch 4
+that gap is inflated (the baseline is fitted in-sample on 4 samples), so `flow_loss_zero` remains
+the honest gate — but expect a wider gap under this shape than run10-mg saw.
+
+**Other local receipts:** dryrun 25 OK / 0 FAIL / 1 EXPECTED (rc=0), 11 negative controls;
+`bash -n` clean on all 8 scripts; gate-off fingerprint bit-identical to the frozen `0da75e5e`
+tree; and the gate-ON `smooth_l1` path proven bit-identical to the deployed run10-mg tree at hex
+precision (4 per-sample losses, `flow_loss`, both floors, and the gradient at the latent).
+
+---
+
 > ⚠ **EMPTY BY DESIGN — nothing has been submitted for run10b.** The table below this banner is
 > **run10-mg's** registry, inherited with the bundle copy and kept for the comparator's job ids,
 > wall clocks and receipts. **No row below describes run10b.**
