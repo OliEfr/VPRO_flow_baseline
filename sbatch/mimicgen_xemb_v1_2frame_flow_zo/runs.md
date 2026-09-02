@@ -100,38 +100,63 @@ training. Recorded here because it is the arm's central scientific caveat, not a
 ## Stage log
 
 ### 1. λ calibration — `calibrate_lambda_flow.sh`
-job: — · wall: — · `CALIB_LAMBDA_SUGGESTED`: — · **`CALIB_LAMBDA_COMMIT`**: — (= suggested/10)
+job: **45067387** · wall: **0:18:20** · `CALIB_LAMBDA_SUGGESTED`: **1.5085e-02** ·
+**`CALIB_LAMBDA_COMMIT`**: **1.508505e-03** (= suggested/10)
+⚠ `lambda_balanced` fell ~24× across the window (0.254 @50 → 0.0104 @2000) and kept drifting
+through training (≈7–10e-3): `g_flow` grows as the head learns while `g_recon` is flat. The
+realised flow share of the gradient ran **≈0.15–0.25**, not the nominal 0.10. *A calibrated
+constant is a snapshot, and this one was taken while the thing measured was still moving.*
 
 ### 2. Teacher — `train_lam_flow.sh`  (4 GPU × bs32 = eff 128, seed 1000, **70k** = arm A, `-t 12:00:00`)
-job: — · wall: — (arm A 4:28:35; +22% decoder measured locally ⇒ ~5h30m) · MaxRSS: — (CLAM teacher
-measured 113.8 GiB of 488) · final `latent_std`: — · `flow_loss` vs **`flow_loss_zero`** @20k: —
+job: **45069925** · wall: **5:21:45** (arm A 4:28:35 ⇒ **1.20×**, as predicted) · all 10 guards OK ·
+`flow_loss` vs **`flow_loss_zero`**: −61.3% @9k, **−70.3% @22k**, −78.7% @36k, **−84.5% @70k** —
+monotone. Head is `latent_only`, so beating the floor proves `z` carries the motion; this is also
+the only live collapse detector here, since the trainer never emits `latent_std`. Old placeholder: —
 (the predict-no-motion floor; `flow_loss_baseline` is the in-sample batch mean, NOT a floor)
 `FLOW_DIAG` `g_flow`=|∂L_flow/∂z| @20k: — · @70k: — · `g_cos` @20k: — · @70k: — (if it decays toward 0 the flow head is
 solving the target from the detached context and the latent is NOT being supervised — that
 reading, not the SR, is what makes a null interpretable)
 
 ### 3. Export — `label_export_2f_flow.sh` (1 GPU, **ckpt 070000** = arm A, reads the **original** frontside pool)
-job: — · wall: — (arm A 1:55:44) · `SHAPE_CHECK` `[1,8]`: — · pool 10,700/3,173,061: —
+job: **45097205** · wall: **1:50:40** · `SHAPE_CHECK` **[1,8] valid=[1]** ·
+rows **3,173,061 / valid 3,119,561 EXACT** (= arm A) · `LABELER_MD5_CHECK_OK` · `FLOW_CKPT_CHECK_OK`
 
 ### 4. Probe — `probe_2f_flow.sh` (gate 0.30, `VALID_ROW_CHECK` 3,119,561)
-job: — · MLP current_action R²: — (arm A 0.4999) · ridge: — · latent std: —
-⚠ Read before stage 5. Probe R² has misranked SR four times; collapse gate + datapoint only.
+job: **45101211** · wall 0:02:00 · MLP current_action R² **0.5577** (arm A 0.4999, **+0.0578**) ·
+ridge **0.3349** (arm A 0.3536, **−0.0187**) · latent std **2.1262** (arm A 1.3545) · rows exact ·
+**`GATE_PASS`**
+⚠⚠ **MLP and ridge disagreed in DIRECTION** — the DINO advance-warning signature. Pre-registered
+2026-08-27 before any SR: ridge says at-or-below. **SR confirmed the ridge.** Probe R² has now
+misranked SR seven times; collapse gate + datapoint only, never a teacher-selection criterion.
 
 ### 5. Graft — `graft_2f_flow.sh` (CPU)
-job: — · wall: — (arm A 0:19:21) · `STEM_GUARD` protected pools: —
+job: **45114085** · wall: **0:19:03** · `STEM_GUARD` protected **11** non-flow pools ·
+`GRAFT_CHECK_OK` [1,8], min std 1.1838, **no flow columns** (RAFT columns did not ride into the
+policy pool)
 
 ### 6. Policy — `train_policy_2f_flow.sh` (2 GPU × bs40, 100k config, cancelled at 80k)
-job: — · wall: — (arm A 14:43:25) · `Auto-scaling` lines: — (must be 0) · final `epch`: — (2.16)
+job: **45114086** · wall: **15:05:09** (arm A 14:43:25 ⇒ 1.02×) · `Auto-scaling` lines: **0** ✓ ·
+final `epch`: **2.16** ✓ (identical to arm A ⇒ step-comparable) · state **CANCELLED** = success,
+watcher fired `CKPT_COMPLETE 06:46:16Z` → `SCANCEL_SENT 06:47:17Z`
 ⚠ `CANCELLED` is SUCCESS. Watcher on **two** login nodes.
 
 ### 7. Eval — `vpro eval/runners/run_flow_2f_autoeval.sh` (PANDA10, 50 ep, seed 0, chunk 10)
 
 | ckpt | mean(10) | mean(8, ∩ts2) | arm A | Δ |
 |---|---|---|---|---|
-| 40k | — | — | 0.182 / 0.223 | — |
-| 60k | — | — | 0.190 / 0.237 | — |
-| 80k | — | — | 0.200 / 0.247 | — |
+| 40k | not evaluated | — | 0.182 / 0.223 | — |
+| 60k | **0.164** | **0.205** | 0.190 / 0.237 | **−0.026 / −0.032** (z −1.08) |
+| 80k | **0.180** | **0.225** | 0.200 / 0.247 | **−0.020 / −0.022** (z −0.81) |
 
-Table-I 6-task@60k: — (arm A **31.0**).
+Eval job: local st-07 driver, `JOBID=45114086 STEPS="060000 080000"` (Oliver: sweep, last two only).
+Paired sign test over the 10 combos: **1W/5L/4T p=0.219** @60k, **2W/6L/2T p=0.289** @80k — not
+significant, unlike DINO's 1/8/1 (p=0.039). Both arms **monotone**, so no cherry-picking story.
+
+Table-I 6-task cut: **27.33 @60k / 30.00 @80k** (arm A **31.00 / 32.00**) ⇒ −3.67 / −2.00 pp.
+
+**VERDICT: an underpowered null with a consistent negative lean. LAOF's +4.2 pp does not
+reproduce.** The keeper is the dissociation — the latent provably absorbed the motion (84.5%
+below floor), became the most action-decodable of any arm (0.5577, tying multi-view's 0.5585),
+and the policy still got worse.
 ⚠ se of a *difference* ≈ 0.025 → only |Δ| ≥ 0.05 registers. Report an underpowered null as
 underpowered; read the trend across all three checkpoints.
