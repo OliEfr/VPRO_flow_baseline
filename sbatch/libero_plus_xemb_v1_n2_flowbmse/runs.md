@@ -10,9 +10,9 @@ asserts them.
 |---|---|---|---|---|
 | 1 sample (`SAMPLE=1`) | `45408363` | **COMPLETED** | 0:01:43 | `SAMPLE_OK`, `CLIP_VERDICT_OK`; p50 0.0371 / p90 0.8290 / p99 16.6548 / max 31.42 px; sample RMS 2.196179; iters 12-vs-20 mean\|Δ\| 0.0167 px, worst p99 0.3541 px. All 4 guards passed first submission. |
 | 1 full precompute | `45408594` | **COMPLETED** | 1:55:24 | `PRECOMPUTE_ALL_OK` — 48,103/48,103 shards, no stray `.tmp.npy`, **29 GB**. 8 procs / 4 H100 ⇒ ≈7.7 GPU-h. Aggregate ≈1,057 pairs/s (≈132/s per process: this stage is CPU-decode-bound, and st-07's 4090 managed 322/s on faster cores — parallelism, not per-process speed, is what wins here). |
-| 2 verify shards | `45408836` | PENDING `afterok:45408594` | — | writes `manifest.json`; prints `FLOW_NORM_SCALE` + `MANIFEST_MD5` |
-| 3 assemble twin | `45408837` | PENDING `afterok:45408836` | — | needs only the manifest, not the scale, so it chains |
-| 4 calibrate λ | — | blocked on the regenerated config | — | must follow `make_flowbmse_bundle_lp.py --flow-norm-scale <stage 2>` |
+| 2 verify shards | `45408836` | **COMPLETED** | 0:25:04 | `VERIFY_SHARDS_OK`. rows **7,470,370** and valid **7,229,855** hit the pre-registered identities exactly; `DECODE_ALIGNMENT_OK` (5 eps bit-identical to the dataloader); `DETERMINISM_OK` (20 eps bit-exact — the check that matters most, since 8 concurrent processes wrote these shards). flow_rms **2.187028**, p50 0.0369, p99 **16.7254** px. |
+| 3 assemble twin | `45408837` | RUNNING | — | `ENCODING_TEST_OK` then `META_OK` (features 14→16) inside the job |
+| 4 calibrate λ | `45412533` | PENDING `afterok:45408837` | — | `EXPECT_FLOW_NORM_SCALE=2.187028` |
 | 5 teacher | — | pending | — | `submit_rest.sh` chains 5→6→7→8 |
 | 6 label export | — | pending | — | |
 | 7 probe gate | — | pending | — | |
@@ -44,8 +44,11 @@ checking anything — after the 2.4 h artifact build, inside a queued job.
 | probe valid rows | 7,228,830 | 7,469,325 exported rows (48,099 eps) − 5 × 48,099. **Hard-asserted in stage 7.** |
 | RAFT weights md5 | `bc70622e4fb0fd2ccd1e23163318902f` | staged 2026-09-04 from st-07 |
 | driver md5 | `ed0319db9f7ef19b57b47b22663803f3` | byte-identical to the MimicGen source |
-| `flow_norm_scale` | **PENDING — stage 2** | must NOT come from the 22-ep sample (2.196179); MimicGen's equivalent spot check was 7.5% off |
-| `EXPECT_MANIFEST_MD5` | **PENDING — stage 2** | |
+| `flow_norm_scale` | **2.187028** | stage 2's full pass over all 48,103 shards. ⚠ The 22-episode sample predicted 2.196179 — **0.42% off**, far better than MimicGen's 7.5% miss on the equivalent spot check. Not relying on it was still right; the sample happened to be honest here. |
+| `EXPECT_MANIFEST_MD5` | **a06063be8ea74d0c963a5077e66289a0** | md5 of stage 2's `manifest.json`; pinned by stages 4 and 5 |
+| flow p99 (full artifact) | **16.7254 px** | 4.6× `flow_clip_px`, so the clip is load-bearing (sample said 16.65 — 0.4% off) |
+| generated config md5 | `2a9b388c988296a06c2f585e8e276405` | byte-identical local and on-cluster, both generated from run3's reference |
+| generated mix md5 | `c98885f5f15e07e63968351a7fd5492a` | same |
 | λ (`flow_decoder_weight`) | **PENDING — stage 4** | balanced/10. run10b's 7.382417e-02 is NOT transferable |
 
 ## Health watching
