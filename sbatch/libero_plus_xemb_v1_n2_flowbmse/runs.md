@@ -13,8 +13,8 @@ asserts them.
 | 2 verify shards | `45408836` | **COMPLETED** | 0:25:04 | `VERIFY_SHARDS_OK`. rows **7,470,370** and valid **7,229,855** hit the pre-registered identities exactly; `DECODE_ALIGNMENT_OK` (5 eps bit-identical to the dataloader); `DETERMINISM_OK` (20 eps bit-exact — the check that matters most, since 8 concurrent processes wrote these shards). flow_rms **2.187028**, p50 0.0369, p99 **16.7254** px. |
 | 3 assemble twin | `45408837` | **COMPLETED** | 0:49:31 | `ASSEMBLE_OK` + `CHECK_POOL_OK`. 7,470,370 rows / 15 data files in 2,289 s; **169,840 videos hardlinked, 0 copied**; `VIDEOS_IDENTICAL` with **all 169,840 shared inodes** (0 needing md5); valid rows 7,229,855 exactly; 200 random rows equal the shards and `is_pad` agrees with `is_valid`; manifest copied into the pool at the matching md5. |
 | 4 calibrate λ | `45412533` | **COMPLETED** | 0:17:24 | `CALIB_DONE_OK`, all 7 guards OK. 40 FLOW_DIAG samples over steps 50–2000; λ_balanced median over the last quarter **8.0076e-02** (p25 7.79e-02, p75 1.10e-01 — a **1.4× spread**, far tighter than the ~159× the CLAM arms saw on the analogous ratio). `flow_loss` 0.0450 → 0.0073, so the head is learning. Committed **8.007606e-03**. |
-| 5 teacher | `45415659` | RUNNING | — | **all 10 guards OK**, incl. `EQUIVALENCE_OK` (identical to run3 except the 7 flow fields and the pool path, **episode list byte-identical**) and `LAMBDA_CHECK_OK` (1.00× the calibrated value). Submitted alone so the guards could be read before 6–8 were chained. `-t 14 h`. |
-| 6 label export | `45418138` | PENDING `afterok:45415659` | — | `LAM_JOB=45415659 CKPT=100000 GATE=0`, `-t 12 h` |
+| 5 teacher | `45415659` | **COMPLETED** | 7:28:16 | `LAM_DONE_OK`, ckpt 70/80/90/100k, MaxRSS **158 GiB** (cap 488; run3 measured 105 GiB — the flow column in the dataloader costs ~50% more host RAM). **1.22× run3's 6:07:33**, matching the +20% the flow decoder cost on MimicGen. | **all 10 guards OK**, incl. `EQUIVALENCE_OK` (identical to run3 except the 7 flow fields and the pool path, **episode list byte-identical**) and `LAMBDA_CHECK_OK` (1.00× the calibrated value). Submitted alone so the guards could be read before 6–8 were chained. `-t 14 h`. |
+| 6 label export | `45418138` | RUNNING | — | `LAM_JOB=45415659 CKPT=100000 GATE=0`, `-t 12 h` |
 | 7 probe gate | `45418139` | PENDING `afterok:45418138` | — | `-t 1 h` |
 | 8 policy run13 | `45418140` | PENDING `afterok:45418139` | — | `-t 30 h` |
 | 9 eval sweep @60k / @80k | — | pending | — | st-07, `09_stage_and_eval_st07.sh` |
@@ -118,3 +118,35 @@ GPUs idle waiting on the long-episode shard.
 | 1 | 3711–10663 | | 5 | 29156–35756 |
 | 2 | 10664–17502 | | 6 | 35757–41396 |
 | 3 | 17503–22690 | | 7 | 41397–48102 |
+
+
+## The teacher's FLOW_DIAG trajectory — the arm is interpretable
+
+Sampled every 200th diagnostic line across the 100k run. Two things had to be true for a null SR
+result to *mean* anything, and both are:
+
+**1. The objective reached the shared latent, for the whole run.** `g_flow = |∂L_flow/∂z|` never
+collapsed: 1.87e-03 at step 50, rising to ~1.0e-02 by 10k, still 5.9e-03 at 90k. This is exactly
+the ambiguity that dogged run10-mg — "bought nothing" vs "never arrived" — and it is closed here.
+
+**2. The head is INFORMATIVE, not merely audible.** Against `flow_loss_zero` (predict-no-motion,
+the real floor — `flow_loss_baseline` is the in-sample batch mean and is *not* a floor):
+
+| step | flow_loss | zero-floor | ratio |
+|---:|---:|---:|---:|
+| 50 | 4.77e-02 | 4.51e-02 | **worse than zero** (head still random) |
+| 10,050 | 8.44e-03 | 4.55e-02 | 5.4× better |
+| 30,050 | 3.11e-03 | 3.76e-02 | 12.1× better |
+| 90,050 | 2.26e-03 | 3.79e-02 | **16.8× better** |
+
+An 8-d latent with **no frame context** (`latent_only`) predicts stride-5 optical flow ~17× better
+than predicting no motion.
+
+**3. The two objectives are near-ORTHOGONAL at the latent.** `g_cos` runs +0.138 at step 50 then
+oscillates in ±0.02–0.07 for the rest of training. Flow supervision is adding a largely independent
+signal rather than reinforcing or fighting reconstruction — worth carrying into the write-up
+whichever way SR lands.
+
+⚠ **None of this is success rate.** Probe R² and intrinsic fit have misranked working teachers on
+this benchmark four times (dual-view, CLAM, DINO, both flow arms), and run10b's ridge probe pointed
+the wrong way while its SR went the other. The policy eval settles this arm; nothing before it does.
