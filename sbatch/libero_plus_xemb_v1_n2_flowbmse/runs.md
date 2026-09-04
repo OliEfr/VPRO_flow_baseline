@@ -11,8 +11,8 @@ asserts them.
 | 1 sample (`SAMPLE=1`) | `45408363` | **COMPLETED** | 0:01:43 | `SAMPLE_OK`, `CLIP_VERDICT_OK`; p50 0.0371 / p90 0.8290 / p99 16.6548 / max 31.42 px; sample RMS 2.196179; iters 12-vs-20 mean\|Δ\| 0.0167 px, worst p99 0.3541 px. All 4 guards passed first submission. |
 | 1 full precompute | `45408594` | **COMPLETED** | 1:55:24 | `PRECOMPUTE_ALL_OK` — 48,103/48,103 shards, no stray `.tmp.npy`, **29 GB**. 8 procs / 4 H100 ⇒ ≈7.7 GPU-h. Aggregate ≈1,057 pairs/s (≈132/s per process: this stage is CPU-decode-bound, and st-07's 4090 managed 322/s on faster cores — parallelism, not per-process speed, is what wins here). |
 | 2 verify shards | `45408836` | **COMPLETED** | 0:25:04 | `VERIFY_SHARDS_OK`. rows **7,470,370** and valid **7,229,855** hit the pre-registered identities exactly; `DECODE_ALIGNMENT_OK` (5 eps bit-identical to the dataloader); `DETERMINISM_OK` (20 eps bit-exact — the check that matters most, since 8 concurrent processes wrote these shards). flow_rms **2.187028**, p50 0.0369, p99 **16.7254** px. |
-| 3 assemble twin | `45408837` | RUNNING | — | `ENCODING_TEST_OK` then `META_OK` (features 14→16) inside the job |
-| 4 calibrate λ | `45412533` | PENDING `afterok:45408837` | — | `EXPECT_FLOW_NORM_SCALE=2.187028` |
+| 3 assemble twin | `45408837` | **COMPLETED** | 0:49:31 | `ASSEMBLE_OK` + `CHECK_POOL_OK`. 7,470,370 rows / 15 data files in 2,289 s; **169,840 videos hardlinked, 0 copied**; `VIDEOS_IDENTICAL` with **all 169,840 shared inodes** (0 needing md5); valid rows 7,229,855 exactly; 200 random rows equal the shards and `is_pad` agrees with `is_valid`; manifest copied into the pool at the matching md5. |
+| 4 calibrate λ | `45412533` | RUNNING | — | `EXPECT_FLOW_NORM_SCALE=2.187028` |
 | 5 teacher | — | pending | — | `submit_rest.sh` chains 5→6→7→8 |
 | 6 label export | — | pending | — | |
 | 7 probe gate | — | pending | — | |
@@ -49,6 +49,8 @@ checking anything — after the 2.4 h artifact build, inside a queued job.
 | flow p99 (full artifact) | **16.7254 px** | 4.6× `flow_clip_px`, so the clip is load-bearing (sample said 16.65 — 0.4% off) |
 | generated config md5 | `2a9b388c988296a06c2f585e8e276405` | byte-identical local and on-cluster, both generated from run3's reference |
 | generated mix md5 | `c98885f5f15e07e63968351a7fd5492a` | same |
+| flow min / max (full artifact) | **−297.5 / +280.25 px** | stage 3's `STATS_OK`, per channel. ⚠ **An order of magnitude beyond p99 (16.7 px) and ~4× MimicGen's largest observed value (70.4 px).** This is the strongest available argument for the clipped shape on this benchmark: unclipped MSE against a 297-px target puts ~88,000 of squared error on single cells against a global grad-norm clip of 1.0, silently discarding any batch containing one. |
+| twin real cost | **31 GB** | `data/` 31 GB (source 1.3 GB) + `videos/` 87 GB of *shared inodes* = zero new blocks. `du` reports 118 GB because it counts those inodes; the byte-copy route would have cost that for real. |
 | λ (`flow_decoder_weight`) | **PENDING — stage 4** | balanced/10. run10b's 7.382417e-02 is NOT transferable |
 
 ## Health watching
