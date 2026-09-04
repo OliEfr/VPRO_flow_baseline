@@ -10,14 +10,28 @@ asserts them.
 |---|---|---|---|---|
 | 1 sample (`SAMPLE=1`) | `45408363` | **COMPLETED** | 0:01:43 | `SAMPLE_OK`, `CLIP_VERDICT_OK`; p50 0.0371 / p90 0.8290 / p99 16.6548 / max 31.42 px; sample RMS 2.196179; iters 12-vs-20 mean\|Δ\| 0.0167 px, worst p99 0.3541 px. All 4 guards passed first submission. |
 | 1 full precompute | `45408594` | RUNNING | — | 8 procs / 4 H100, frame-balanced contiguous ranges. Rate at 6 min: 2,163 eps in 381 s ⇒ ~5.7 eps/s ⇒ ~2.4 h projected; 1.5 GB at 2,163 eps ⇒ ~33 GB projected. |
-| 2 verify shards | — | pending | — | |
-| 3 assemble twin | — | pending | — | |
-| 4 calibrate λ | — | pending | — | |
-| 5 teacher | — | pending | — | |
+| 2 verify shards | `45408836` | PENDING `afterok:45408594` | — | writes `manifest.json`; prints `FLOW_NORM_SCALE` + `MANIFEST_MD5` |
+| 3 assemble twin | `45408837` | PENDING `afterok:45408836` | — | needs only the manifest, not the scale, so it chains |
+| 4 calibrate λ | — | blocked on the regenerated config | — | must follow `make_flowbmse_bundle_lp.py --flow-norm-scale <stage 2>` |
+| 5 teacher | — | pending | — | `submit_rest.sh` chains 5→6→7→8 |
 | 6 label export | — | pending | — | |
 | 7 probe gate | — | pending | — | |
 | 8 policy run13 | — | pending | — | |
-| 9 eval sweep @60k / @80k | — | pending | — | st-07, 1,942-ep sweep |
+| 9 eval sweep @60k / @80k | — | pending | — | st-07, `09_stage_and_eval_st07.sh` |
+
+**Why stages 1-4 are not one chain.** Each produces a constant the next stage *pins*
+(`FLOW_NORM_SCALE`/`MANIFEST_MD5` from 2, `CALIB_LAMBDA_COMMIT` from 4). Pinning rather than
+reading live is what detects a rebuilt artifact silently replacing a calibrated one, and the
+0.33x–3x lambda band is what catches a slipped digit — neither check survives being automated
+away. 5→8 derives nothing new, so it chains unattended via `submit_rest.sh`.
+
+**Pre-flight done before any of the long stages** (`preflight_config.py`, against the deployed
+`lerobot_policy_lam_plain_flow_3da8dc0_20260902`): config constructs — `bounded_mse`, clip 3.62,
+`latent_only`, diagnostics on, odi `[0, 5]`, `frontview_image`, latent `[1, 8]`, aug off — and
+**6/6 negative controls raise**. It caught a real bug: stages 4 and 5 built `LAMConfig` straight
+from the JSON, but `__post_init__` requires `flow_decoder_weight > 0` whenever the flow gate is on
+and λ is deliberately *absent* from the JSON, so both guard blocks would have raised before
+checking anything — after the 2.4 h artifact build, inside a queued job.
 
 ## Derived constants
 
