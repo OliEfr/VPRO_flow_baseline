@@ -48,6 +48,34 @@ checking anything — after the 2.4 h artifact build, inside a queued job.
 | `EXPECT_MANIFEST_MD5` | **PENDING — stage 2** | |
 | λ (`flow_decoder_weight`) | **PENDING — stage 4** | balanced/10. run10b's 7.382417e-02 is NOT transferable |
 
+## Health watching
+
+**Hourly cron, installed 2026-09-04:**
+
+```
+23 * * * * /home/admin_07/run13_watch/run13_watch.sh >> /home/admin_07/run13_watch/run13_watch.log 2>&1
+```
+
+`:23` because the two pre-existing entries are at `:07` (cost_of_generality watchdog) and `:41`
+(`~/sv_watch/tv_chain_watch.sh`); both were preserved and the crontab was backed up first to
+`run13_watch/crontab.backup.before-run13.20260904-132827`.
+
+⚠ **The script exists in two places and they must stay identical.** `/home/admin_07/run13_watch/`
+is the copy cron runs (durable — outside any git worktree, which can be deleted with its session);
+`sbatch/libero_plus_xemb_v1_n2_flowbmse/run13_watch.sh` is the version-controlled copy. Both at
+md5 `bd21843a9d4c9127bfb74d3b094a30a7` as committed. `diff` them before trusting either.
+
+It is **read-only** — it never submits and never cancels. Stages 2 and 4 each produce a constant
+the next stage pins, and pinning is what catches a rebuilt artifact or a slipped digit, so the
+handoffs stay manual; the watcher instead prints the exact next command and the numbers to run it
+with. Its own traps are documented in its header, including two found by running it:
+
+- `ssh` reads stdin, so an `ssh` inside a `... | while read id` loop **swallows the remaining
+  ids** — the stage-marker section reported 1 of 4 jobs until `ssh -n` was added. A check that
+  silently under-reports, not one that fails.
+- "no jobs found" is ambiguous (finished / never started / died), so the report says *which*, from
+  terminal markers rather than from emptiness.
+
 ## Log
 
 **2026-09-04** — Bundle created. No model code written or changed: the deployed
