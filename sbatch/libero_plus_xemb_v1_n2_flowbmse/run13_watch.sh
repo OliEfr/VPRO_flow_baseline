@@ -16,7 +16,8 @@
 #      a watcher built on it reported SLURM_DOWN forever and never fired. Use `scontrol ping`.
 #   3. sacct's JobName column is RIGHT-ALIGNED and the training scripts override -J at runtime
 #      via `scontrol update JobName`, so a `^`-anchored or exact-match name filter finds nothing.
-#      Match on a substring, never anchored. (Four separate incidents.)
+#      Match on a substring, never anchored, and WITHOUT the lpn2_/lpxemb_ prefix, which the
+#      rename swaps. (Five separate incidents; the fifth was this script's own NAMES list.)
 #   4. squeue's %.8u TRUNCATES the username; never identify ownership from a truncated column.
 #   5. "No jobs found" is AMBIGUOUS -- it means finished, never started, or died. The report
 #      below always says which, by looking at terminal markers rather than at emptiness.
@@ -38,7 +39,13 @@ TWIN=$SCR/cache/huggingface/lerobot/libero_plus_xemb_v1_flowraft32
 VERBOSE=${VERBOSE:-0}
 
 # Every job name this chain can present, in stage order. Substring matches (trap 3).
-NAMES="lpn2_flow_precompute lpn2_flow_verify lpn2_flow_assemble lpxemb_flowbmse_calib lpxemb_lam_flowbmse label_flowbmse lpn2_probe_flowbmse lpxemb_run13_flowbmse"
+# Minimal DISTINCTIVE substrings, deliberately without the lpn2_/lpxemb_ prefix. Every stage
+# carries an lpn2_* name while PENDING and is renamed to lpxemb_* at runtime by
+# `scontrol update JobName`, so a prefixed pattern matches only one half of each job's life.
+# Caught 2026-09-04: the list held lpxemb_run13_flowbmse and lpxemb_lam_flowbmse, which
+# would have missed the policy and teacher jobs while they were queued. Trap 3 again, in a
+# new costume -- the fifth instance of this class on this project.
+NAMES="flow_precompute flow_verify flow_assemble flowbmse_calib lam_flowbmse label_flowbmse probe_flowbmse run13_flowbmse"
 
 say() { echo "[$(date -u +%FT%TZ)] $*"; }
 # -n is load-bearing, not tidiness: ssh reads stdin by default, so an rssh inside a
@@ -125,7 +132,7 @@ fi
 
 # ---------- 7. THE HANDOFF: what a human/agent must do next, with the numbers ----------
 echo "  --- next action ---"
-S2=$(echo "$HIST" | grep -F 'lpn2_flow_verify' | awk '{print $1}' | tail -1)
+S2=$(echo "$HIST" | grep -F 'flow_verify' | awk '{print $1}' | tail -1)
 if [ -n "$S2" ]; then
   NUM=$(rssh "grep -hE 'FLOW_NORM_SCALE|MANIFEST_MD5|MAG_PERCENTILES' $SLOG/${S2}_*.out $SLOG/${S2}_*.err 2>/dev/null | sort -u")
   [ -n "$NUM" ] && echo "$NUM" | sed 's/^/    /'

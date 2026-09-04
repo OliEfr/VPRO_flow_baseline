@@ -13,10 +13,10 @@ asserts them.
 | 2 verify shards | `45408836` | **COMPLETED** | 0:25:04 | `VERIFY_SHARDS_OK`. rows **7,470,370** and valid **7,229,855** hit the pre-registered identities exactly; `DECODE_ALIGNMENT_OK` (5 eps bit-identical to the dataloader); `DETERMINISM_OK` (20 eps bit-exact — the check that matters most, since 8 concurrent processes wrote these shards). flow_rms **2.187028**, p50 0.0369, p99 **16.7254** px. |
 | 3 assemble twin | `45408837` | **COMPLETED** | 0:49:31 | `ASSEMBLE_OK` + `CHECK_POOL_OK`. 7,470,370 rows / 15 data files in 2,289 s; **169,840 videos hardlinked, 0 copied**; `VIDEOS_IDENTICAL` with **all 169,840 shared inodes** (0 needing md5); valid rows 7,229,855 exactly; 200 random rows equal the shards and `is_pad` agrees with `is_valid`; manifest copied into the pool at the matching md5. |
 | 4 calibrate λ | `45412533` | **COMPLETED** | 0:17:24 | `CALIB_DONE_OK`, all 7 guards OK. 40 FLOW_DIAG samples over steps 50–2000; λ_balanced median over the last quarter **8.0076e-02** (p25 7.79e-02, p75 1.10e-01 — a **1.4× spread**, far tighter than the ~159× the CLAM arms saw on the analogous ratio). `flow_loss` 0.0450 → 0.0073, so the head is learning. Committed **8.007606e-03**. |
-| 5 teacher | `45415659` | PENDING `(Priority)` | — | submitted alone first so its 10 guards can be read before 6–8 are chained behind it |
-| 6 label export | — | pending | — | |
-| 7 probe gate | — | pending | — | |
-| 8 policy run13 | — | pending | — | |
+| 5 teacher | `45415659` | RUNNING | — | **all 10 guards OK**, incl. `EQUIVALENCE_OK` (identical to run3 except the 7 flow fields and the pool path, **episode list byte-identical**) and `LAMBDA_CHECK_OK` (1.00× the calibrated value). Submitted alone so the guards could be read before 6–8 were chained. `-t 14 h`. |
+| 6 label export | `45418138` | PENDING `afterok:45415659` | — | `LAM_JOB=45415659 CKPT=100000 GATE=0`, `-t 12 h` |
+| 7 probe gate | `45418139` | PENDING `afterok:45418138` | — | `-t 1 h` |
+| 8 policy run13 | `45418140` | PENDING `afterok:45418139` | — | `-t 30 h` |
 | 9 eval sweep @60k / @80k | — | pending | — | st-07, `09_stage_and_eval_st07.sh` |
 
 **Why stages 1-4 are not one chain.** Each produces a constant the next stage *pins*
@@ -80,6 +80,12 @@ with. Its own traps are documented in its header, including two found by running
   silently under-reports, not one that fails.
 - "no jobs found" is ambiguous (finished / never started / died), so the report says *which*, from
   terminal markers rather than from emptiness.
+- **its own `NAMES` list carried the `lpxemb_` prefix** — but every stage is named `lpn2_*` while
+  PENDING and only renamed to `lpxemb_*` at runtime by `scontrol update JobName`. It would have
+  silently missed the teacher and policy jobs for their whole queue wait. Fixed to match the
+  distinctive middle substring (`lam_flowbmse`, `run13_flowbmse`, …), which covers both halves of
+  each job's life. **Fifth instance of the job-name class on this project**, and the first where
+  the watcher itself was the victim.
 
 ## Log
 
