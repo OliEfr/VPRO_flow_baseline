@@ -123,15 +123,21 @@ python -c "import lerobot, lerobot_policy_lam_plain as m; print('lerobot', lerob
 # --- GUARDS (the subset that is meaningful before the real run) -------------------------------
 python - "$CONFIG_PATH" "$CAM_MODE" "$EXPECT_EPISODES" "$EXPECT_ODI" "$POLICY_CODE_DIR" \
          "$EXPECT_FLOW_KEY" "$EXPECT_FLOW_NORM_SCALE" "$EXPECT_CLIP_PX" "$EXPECT_CAMERA" \
-         "$FLOW_POOL_ROOT" <<'PYEOF'
+         "$FLOW_POOL_ROOT" "$LAMBDA" <<'PYEOF'
 import json, sys
 from pathlib import Path
 (cfg_path, cam_mode, exp_eps, exp_odi, code_dir, exp_flow_key, exp_scale, exp_clip, exp_cam,
- flow_pool) = sys.argv[1:11]
+ flow_pool, lam) = sys.argv[1:12]
 
 from lerobot_policy_lam_plain.configuration_lam import LAMConfig
 raw = json.load(open(cfg_path))
-cfg = LAMConfig(**{k: v for k, v in raw["policy"].items() if k in LAMConfig.__dataclass_fields__})
+policy_kwargs = {k: v for k, v in raw["policy"].items() if k in LAMConfig.__dataclass_fields__}
+# Lambda is CLI-only by design, but LAMConfig.__post_init__ REQUIRES flow_decoder_weight > 0
+# whenever the flow gate is on -- inject the nominal value or construction raises here.
+assert "flow_decoder_weight" not in raw["policy"], (
+    "CONFIG_FAIL flow_decoder_weight must not be committed to the config JSON")
+policy_kwargs["flow_decoder_weight"] = float(lam)
+cfg = LAMConfig(**policy_kwargs)
 
 import lerobot_policy_lam_plain as pkg
 loaded, expected = Path(pkg.__file__).resolve().parent, Path(code_dir).resolve()

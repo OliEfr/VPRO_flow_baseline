@@ -165,7 +165,15 @@ from pathlib import Path
 
 from lerobot_policy_lam_plain.configuration_lam import LAMConfig
 raw = json.load(open(cfg_path))
-cfg = LAMConfig(**{k: v for k, v in raw["policy"].items() if k in LAMConfig.__dataclass_fields__})
+policy_kwargs = {k: v for k, v in raw["policy"].items() if k in LAMConfig.__dataclass_fields__}
+# Lambda is CLI-only by design so a dropped flag fails closed -- but LAMConfig.__post_init__
+# REQUIRES flow_decoder_weight > 0 whenever the flow gate is on, so it must be injected here or
+# the guard block dies on construction before checking anything.
+assert "flow_decoder_weight" not in raw["policy"], (
+    "CONFIG_FAIL flow_decoder_weight must not be committed to the config JSON -- the CLI is its "
+    "only source (make_flowbmse_bundle_lp.py never writes it)")
+policy_kwargs["flow_decoder_weight"] = float(lam)
+cfg = LAMConfig(**policy_kwargs)
 
 # --- SNAPSHOT_CHECK ---------------------------------------------------------------------------
 import lerobot_policy_lam_plain as pkg
@@ -313,7 +321,7 @@ assert raw["dataset"]["episodes"] == ref["dataset"]["episodes"], "EQUIVALENCE_FA
 for k in ("video_backend", "video_keys_to_load"):
     assert raw["dataset"].get(k) == ref["dataset"].get(k), f"EQUIVALENCE_FAIL dataset.{k} differs"
 assert raw.get("seed") == ref.get("seed"), "EQUIVALENCE_FAIL top-level seed differs"
-assert "flow_decoder_weight" not in raw["policy"], "EQUIVALENCE_FAIL lambda must be CLI-only"
+# (lambda's absence from the JSON is already asserted above, before LAMConfig construction)
 print(f"EQUIVALENCE_OK identical to run3's teacher config except the {len(allowed)} flow fields "
       f"and the pool path (episode list byte-identical)")
 PYEOF
