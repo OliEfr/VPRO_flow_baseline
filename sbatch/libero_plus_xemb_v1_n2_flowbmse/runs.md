@@ -9,7 +9,7 @@ asserts them.
 | stage | job | state | wall | result |
 |---|---|---|---|---|
 | 1 sample (`SAMPLE=1`) | `45408363` | **COMPLETED** | 0:01:43 | `SAMPLE_OK`, `CLIP_VERDICT_OK`; p50 0.0371 / p90 0.8290 / p99 16.6548 / max 31.42 px; sample RMS 2.196179; iters 12-vs-20 mean\|Δ\| 0.0167 px, worst p99 0.3541 px. All 4 guards passed first submission. |
-| 1 full precompute | `45408594` | RUNNING | — | 8 procs / 4 H100, frame-balanced contiguous ranges. Rate at 6 min: 2,163 eps in 381 s ⇒ ~5.7 eps/s ⇒ ~2.4 h projected; 1.5 GB at 2,163 eps ⇒ ~33 GB projected. |
+| 1 full precompute | `45408594` | **COMPLETED** | 1:55:24 | `PRECOMPUTE_ALL_OK` — 48,103/48,103 shards, no stray `.tmp.npy`, **29 GB**. 8 procs / 4 H100 ⇒ ≈7.7 GPU-h. Aggregate ≈1,057 pairs/s (≈132/s per process: this stage is CPU-decode-bound, and st-07's 4090 managed 322/s on faster cores — parallelism, not per-process speed, is what wins here). |
 | 2 verify shards | `45408836` | PENDING `afterok:45408594` | — | writes `manifest.json`; prints `FLOW_NORM_SCALE` + `MANIFEST_MD5` |
 | 3 assemble twin | `45408837` | PENDING `afterok:45408836` | — | needs only the manifest, not the scale, so it chains |
 | 4 calibrate λ | — | blocked on the regenerated config | — | must follow `make_flowbmse_bundle_lp.py --flow-norm-scale <stage 2>` |
@@ -95,3 +95,15 @@ writes 32 GB.
 
 **Numbering:** this is run**13**. run12 is taken (`lp_run12_lapaft_45354862`); a naive "next
 number" would have collided with its result directories under `rlfv_libero_plus/results/`.
+
+**The frame-balanced split was worth writing.** It handed out deliberately uneven *episode*
+counts to equalise *frames* — shard 0 got 3,711 episodes, shard 1 got 6,953 — and the eight
+processes finished within a 5% spread (6,465–6,843 s). An equal-episode split would have left
+GPUs idle waiting on the long-episode shard.
+
+| shard | episodes | | shard | episodes |
+|---|---|---|---|---|
+| 0 | 0–3710 | | 4 | 22691–29155 |
+| 1 | 3711–10663 | | 5 | 29156–35756 |
+| 2 | 10664–17502 | | 6 | 35757–41396 |
+| 3 | 17503–22690 | | 7 | 41397–48102 |
