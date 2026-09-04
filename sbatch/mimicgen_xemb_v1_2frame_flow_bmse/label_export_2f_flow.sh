@@ -42,7 +42,7 @@
 #SBATCH -e /gpfs/scratch/ehpc637/oliver_hausdorfer/runs_lerobot/outputs/slurm/%j_%x.err
 
 set -euo pipefail
-VIEW=flow
+VIEW=fbmse
 LAM_JOB=${LAM_JOB:?set LAM_JOB=<teacher jobid>}
 # 070000, following the teacher's STEPS=70000 -- and arm A, whose labels were exported from
 # 43611696 @070000. The 100000 here was inherited from the LIBERO-plus donor along with the

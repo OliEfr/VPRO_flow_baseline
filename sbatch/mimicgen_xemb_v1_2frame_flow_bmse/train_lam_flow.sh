@@ -95,7 +95,7 @@
 
 set -euo pipefail
 RUN_SET=mimicgen_xemb_v1_2frame_flow_bmse
-VIEW=flow
+VIEW=fbmse
 SEED=${SEED:-1000}
 # Seed 1000 has collapsed twice on this project and the rescue is 1003 -- but a seed switch is a
 # confound to RECORD, not a free retry, and until now SEED_CHECK only printed it while STEPS (the

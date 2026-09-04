@@ -39,7 +39,7 @@
 #SBATCH -e /gpfs/scratch/ehpc637/oliver_hausdorfer/runs_lerobot/outputs/slurm/%j_%x.err
 
 set -euo pipefail
-VIEW=flow
+VIEW=fbmse
 ARM_A_R2=0.4999
 EXPECT_ROWS=3119561      # 3,173,061 frames - 5 x 10,700 episodes; deterministic, not folklore
 GATE_MIN=${GATE_MIN:-0.30}

@@ -28,7 +28,7 @@
 #SBATCH -e /gpfs/scratch/ehpc637/oliver_hausdorfer/runs_lerobot/outputs/slurm/%j_%x.err
 
 set -euo pipefail
-VIEW=flow
+VIEW=fbmse
 GATE_MIN=${GATE_MIN:-0.30}
 
 ENV_DIR=/gpfs/projects/ehpc637/felix_minzenmay2/envs/rlfv2

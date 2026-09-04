@@ -85,15 +85,26 @@ if [ -n "$RUNNING" ]; then
 fi
 
 # ---------- 5. the submit gate ----------
-ALREADY=$(echo "$Q" | grep -c 'mgxemb_bmse_calib\|mgxemb_lam_bmse' || true)
+# Every run10b stage name, not just the first two. The gate reported TEACHER_DONE while graft and
+# policy were queued because this list stopped at the teacher -- the same lifecycle blindness as
+# the sacct name filter, in a different place. Enumerate ALL stages or the gate lies again.
+ALREADY=$(echo "$Q" | grep -c 'mgxemb_bmse_calib\|mgxemb_lam_bmse\|mgxemb_graft2fbmse\|mgxemb_policy2fbmse\|mgxemb_label2fbmse\|mgxemb_probe2fbmse' || true)
 HAVE_LAMBDA=$(ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" \
   "[ -f $B/CALIB_LAMBDA_COMMIT.txt ] && cat $B/CALIB_LAMBDA_COMMIT.txt || echo NONE" 2>/dev/null)
 
 # Has the teacher ALREADY finished? Without this the gate falls back to CALIBRATED once the
 # teacher leaves the queue and cheerfully tells you to submit a teacher that already ran.
 # A gate that is only correct for part of the lifecycle starts lying at the handover.
+# ⚠ MUST be a PREFIX match, not `sacct --name=mgxemb_lam_bmse`. The launcher sets RUN_NAME, which
+# OVERRIDES the #SBATCH -J, so the real job name is
+#   mgxemb_lam_bmse_70k_lambda7.382417e-02_seed1000
+# An exact --name filter silently matches nothing, TEACHER_DONE stays 0, and the gate falls back
+# to CALIBRATED telling you to re-submit a teacher that already completed -- the exact failure
+# this check was added to prevent, reintroduced by the check itself.
+# ***A lifecycle check keyed on a name must key on the name the SCHEDULER sees, not the one the
+# script declares.***
 TEACHER_DONE=$(ssh -o BatchMode=yes -o ConnectTimeout=25 "$H" \
-  'sacct -n -X --name=mgxemb_lam_bmse --format=JobID,State,Elapsed 2>/dev/null | grep -c COMPLETED' \
+  'sacct -n -X -S now-7days --format=JobName%60,State 2>/dev/null | grep "mgxemb_lam_bmse" | grep -c COMPLETED' \
   2>/dev/null | tr -d '[:space:]')
 TEACHER_DONE=${TEACHER_DONE:-0}
 
