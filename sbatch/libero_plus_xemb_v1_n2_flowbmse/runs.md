@@ -1,0 +1,55 @@
+# run13 (LIBERO-plus flow bounded-MSE) — run registry
+
+One row per submitted job, in order. Fill realised wall clock and the terminal marker as each
+lands. Constants derived by a stage go in **Derived constants** below, because the next stage
+asserts them.
+
+## Jobs
+
+| stage | job | state | wall | result |
+|---|---|---|---|---|
+| 1 sample (`SAMPLE=1`) | `45408363` | **COMPLETED** | 0:01:43 | `SAMPLE_OK`, `CLIP_VERDICT_OK`; p50 0.0371 / p90 0.8290 / p99 16.6548 / max 31.42 px; sample RMS 2.196179; iters 12-vs-20 mean\|Δ\| 0.0167 px, worst p99 0.3541 px. All 4 guards passed first submission. |
+| 1 full precompute | `45408594` | RUNNING | — | 8 procs / 4 H100, frame-balanced contiguous ranges. Rate at 6 min: 2,163 eps in 381 s ⇒ ~5.7 eps/s ⇒ ~2.4 h projected; 1.5 GB at 2,163 eps ⇒ ~33 GB projected. |
+| 2 verify shards | — | pending | — | |
+| 3 assemble twin | — | pending | — | |
+| 4 calibrate λ | — | pending | — | |
+| 5 teacher | — | pending | — | |
+| 6 label export | — | pending | — | |
+| 7 probe gate | — | pending | — | |
+| 8 policy run13 | — | pending | — | |
+| 9 eval sweep @60k / @80k | — | pending | — | st-07, 1,942-ep sweep |
+
+## Derived constants
+
+| constant | value | source |
+|---|---|---|
+| `flow_clip_px` | **3.62** | LAOF PROCGEN σ=0.01 × 256-px diagonal; identical to run10b's. Validated against this pool: p99 16.65 px ⇒ load-bearing. |
+| `EXPECT_EPISODES` (teacher) | 31,188 | run3's list, byte-identical (asserted) |
+| pool episodes / frames | 48,103 / 7,470,370 | `libero_plus_xemb_v1/meta/info.json`, read 2026-09-04 |
+| flow valid pairs | 7,229,855 | frames − 5 × episodes |
+| probe valid rows | 7,228,830 | 7,469,325 exported rows (48,099 eps) − 5 × 48,099. **Hard-asserted in stage 7.** |
+| RAFT weights md5 | `bc70622e4fb0fd2ccd1e23163318902f` | staged 2026-09-04 from st-07 |
+| driver md5 | `ed0319db9f7ef19b57b47b22663803f3` | byte-identical to the MimicGen source |
+| `flow_norm_scale` | **PENDING — stage 2** | must NOT come from the 22-ep sample (2.196179); MimicGen's equivalent spot check was 7.5% off |
+| `EXPECT_MANIFEST_MD5` | **PENDING — stage 2** | |
+| λ (`flow_decoder_weight`) | **PENDING — stage 4** | balanced/10. run10b's 7.382417e-02 is NOT transferable |
+
+## Log
+
+**2026-09-04** — Bundle created. No model code written or changed: the deployed
+`lerobot_policy_lam_plain_flow_3da8dc0_20260902` snapshot (run10b's) already supports
+`flow_loss_shape=bounded_mse`, so this arm is configuration plus a data artifact.
+
+Prerequisites verified before writing anything: cluster up (`scontrol ping`, both controllers),
+queue empty, torchvision 0.25.0 has `raft_large`, torchcodec 0.10.0 decodes a real libero_plus
+frontview mp4 (131 frames, 20 fps, 256×256) **with `ffmpeg/7.0.1-gcc` loaded**, RAFT weights
+staged and loading offline (5,257,536 params), group scratch 8.58/9.77 TB — ~1.19 TB headroom
+against a ~65 GB artifact.
+
+`test_flow_encoding.py` passes against the deployed MimicGen flow twin: 4,096 real rows decoded
+and re-encoded **arrow-equal** to what lerobot's own writer produced, with a transposed grid
+confirmed detectably different (so the test is not vacuous). This runs inside stage 3 before it
+writes 32 GB.
+
+**Numbering:** this is run**13**. run12 is taken (`lp_run12_lapaft_45354862`); a naive "next
+number" would have collided with its result directories under `rlfv_libero_plus/results/`.
