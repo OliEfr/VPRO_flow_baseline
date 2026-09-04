@@ -69,6 +69,11 @@ def parse_args() -> argparse.Namespace:
                    help="subsample stride for the stats.json quantiles (prime, to avoid aliasing "
                         "with the 32x32 grid); min/max/mean/std are exact regardless")
     p.add_argument("--force", action="store_true", help="overwrite an existing out-dir")
+    p.add_argument("--smoke-row-groups", type=int, default=0,
+                   help="DEBUG: process only the first N row groups of the first data file, and "
+                        "relax the whole-pool preconditions. Exercises the real write path "
+                        "against real shards while stage 1 is still running. Never produces a "
+                        "usable pool -- it exits with SMOKE_OK, not ASSEMBLE_OK.")
     return p.parse_args()
 
 
@@ -185,9 +190,14 @@ def main() -> None:
     info = json.loads((args.pool_root / "meta/info.json").read_text())
     lens = episode_lengths(args.pool_root)
     n_shards = len(list(args.shards_dir.glob("ep_*.npy")))
-    assert n_shards == len(lens) == info["total_episodes"], (
-        f"PRECONDITION_FAIL shards={n_shards} meta={len(lens)} info={info['total_episodes']}"
-    )
+    if args.smoke_row_groups:
+        print(f"*** SMOKE: first {args.smoke_row_groups} row groups of the first data file only. "
+              f"{n_shards}/{info['total_episodes']} shards present. This does NOT build a usable "
+              f"pool. ***")
+    else:
+        assert n_shards == len(lens) == info["total_episodes"], (
+            f"PRECONDITION_FAIL shards={n_shards} meta={len(lens)} info={info['total_episodes']}"
+        )
     assert FLOW_KEY not in info["features"], "PRECONDITION_FAIL source pool already has flow keys"
     if args.out_dir.exists() and not args.force:
         # Not fatal: this script resumes. But an out-dir from a DIFFERENT source would be, so
@@ -214,14 +224,20 @@ def main() -> None:
           f"episodes/ and tasks.parquet copied verbatim")
 
     # --- videos -------------------------------------------------------------------------------
-    n_new, n_have = link_videos(args.pool_root, args.out_dir, args.copy_videos)
-    mode = "copied" if args.copy_videos else "hardlinked"
-    print(f"VIDEOS_OK {n_new} {mode}, {n_have} already present")
+    if args.smoke_row_groups:
+        print("VIDEOS_SKIPPED (smoke)")
+        n_new = n_have = 0
+    else:
+        n_new, n_have = link_videos(args.pool_root, args.out_dir, args.copy_videos)
+        mode = "copied" if args.copy_videos else "hardlinked"
+        print(f"VIDEOS_OK {n_new} {mode}, {n_have} already present")
 
     # --- data ---------------------------------------------------------------------------------
     cache = ShardCache(args.shards_dir)
     stats = Stats(args.quantile_stride)
     src_files = sorted((args.pool_root / "data").rglob("*.parquet"))
+    if args.smoke_row_groups:
+        src_files = src_files[:1]
     total_rows = 0
     for k, src in enumerate(src_files):
         dst = args.out_dir / "data" / src.relative_to(args.pool_root / "data")
@@ -254,7 +270,10 @@ def main() -> None:
         writer = None
         tmp = dst.with_suffix(".parquet.tmp")
         rows_here = 0
-        for i in range(pf.metadata.num_row_groups):
+        n_groups = pf.metadata.num_row_groups
+        if args.smoke_row_groups:
+            n_groups = min(n_groups, args.smoke_row_groups)
+        for i in range(n_groups):
             tbl = pf.read_row_group(i)
             ep_a = tbl.column("episode_index").to_numpy()
             fr_a = tbl.column("frame_index").to_numpy()
@@ -284,13 +303,33 @@ def main() -> None:
             rows_here += tbl.num_rows
         assert writer is not None, f"EMPTY_FAIL {src}"
         writer.close()
-        assert rows_here == n_rows_src, f"ROWS_FAIL {src.name} {rows_here} != {n_rows_src}"
+        if not args.smoke_row_groups:
+            assert rows_here == n_rows_src, f"ROWS_FAIL {src.name} {rows_here} != {n_rows_src}"
         tmp.rename(dst)
         total_rows += rows_here
         print(f"  [{k+1}/{len(src_files)}] {src.name} {rows_here} rows, "
               f"{pf.metadata.num_row_groups} row groups, {dst.stat().st_size/1e6:.0f} MB "
               f"({time.time()-t_start:.0f}s elapsed)", flush=True)
 
+    if args.smoke_row_groups:
+        # Round-trip what was just written against the shards -- the point of the smoke is the
+        # LOOKUP, not the encoding (test_flow_encoding.py covers that).
+        dst = args.out_dir / "data" / src_files[0].relative_to(args.pool_root / "data")
+        t = pq.read_table(dst, columns=["episode_index", "frame_index", FLOW_KEY, VALID_KEY])
+        ep_a = t.column("episode_index").to_numpy()
+        fr_a = t.column("frame_index").to_numpy()
+        got = np.asarray(t.column(FLOW_KEY).to_pylist(), dtype=np.float16)
+        val = np.asarray(t.column(VALID_KEY).to_pylist(), dtype=np.int8)
+        rng = np.random.default_rng(0)
+        for j in rng.choice(len(ep_a), size=min(200, len(ep_a)), replace=False):
+            ep, fr = int(ep_a[j]), int(fr_a[j])
+            want = np.load(args.shards_dir / f"ep_{ep:06d}.npy", mmap_mode="r")[fr]
+            assert np.array_equal(got[j], np.asarray(want)), f"SMOKE_ROW_FAIL ep{ep} t={fr}"
+            assert val[j] == (1 if fr < lens[ep] - OFFSET else 0), f"SMOKE_VALID_FAIL ep{ep} t={fr}"
+        print(f"SMOKE_ROWS_OK 200 random rows of {len(ep_a)} equal the shards; is_valid agrees")
+        print(f"SMOKE_OK {total_rows} rows over {len(set(ep_a.tolist()))} episodes written and "
+              f"read back. NOT a usable pool -- delete {args.out_dir}")
+        return
     assert total_rows == info["total_frames"], f"TOTAL_ROWS_FAIL {total_rows} != {info['total_frames']}"
 
     # --- stats.json ---------------------------------------------------------------------------
