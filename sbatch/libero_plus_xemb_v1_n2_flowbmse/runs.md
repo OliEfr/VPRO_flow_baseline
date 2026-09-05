@@ -15,7 +15,7 @@ asserts them.
 | 4 calibrate λ | `45412533` | **COMPLETED** | 0:17:24 | `CALIB_DONE_OK`, all 7 guards OK. 40 FLOW_DIAG samples over steps 50–2000; λ_balanced median over the last quarter **8.0076e-02** (p25 7.79e-02, p75 1.10e-01 — a **1.4× spread**, far tighter than the ~159× the CLAM arms saw on the analogous ratio). `flow_loss` 0.0450 → 0.0073, so the head is learning. Committed **8.007606e-03**. |
 | 5 teacher | `45415659` | **COMPLETED** | 7:28:16 | `LAM_DONE_OK`, ckpt 70/80/90/100k, MaxRSS **158 GiB** (cap 488; run3 measured 105 GiB — the flow column in the dataloader costs ~50% more host RAM). **1.22× run3's 6:07:33**, matching the +20% the flow decoder cost on MimicGen. | **all 10 guards OK**, incl. `EQUIVALENCE_OK` (identical to run3 except the 7 flow fields and the pool path, **episode list byte-identical**) and `LAMBDA_CHECK_OK` (1.00× the calibrated value). Submitted alone so the guards could be read before 6–8 were chained. `-t 14 h`. |
 | 6 label export | `45418138` | **COMPLETED** | 5:13:58 | `LABEL_DONE_OK`; `FLOW_CKPT_CHECK_OK` (bounded_mse, clip 3.62, λ 0.008007606 recorded in the checkpoint), `SHAPE_CHECK_OK [1,8], 48,103 episodes, all 4 cameras, **no flow columns carried across**` — the labeled root is structurally identical to run3's and run7's. run3's export took 5:21:14, so the flow decoder costs nothing here (it is not in the export loop). | `LAM_JOB=45415659 CKPT=100000 GATE=0`, `-t 12 h` |
-| 7 probe gate | `45418139` | PENDING `afterok:45418138` | — | `-t 1 h` |
+| 7 probe gate | `45418139` | **COMPLETED** | 0:02:59 | **`GATE_OK`. best MLP R² 0.6836** (current_action; future_action_mean 0.6618), latent std 1.0642, **valid_rows 7,228,830 — the hard assertion hit exactly**. |
 | 8 policy run13 | `45418140` | PENDING `afterok:45418139` | — | `-t 30 h` |
 | 9 eval sweep @60k / @80k | — | pending | — | st-07, `09_stage_and_eval_st07.sh` |
 
@@ -150,3 +150,28 @@ whichever way SR lands.
 ⚠ **None of this is success rate.** Probe R² and intrinsic fit have misranked working teachers on
 this benchmark four times (dual-view, CLAM, DINO, both flow arms), and run10b's ridge probe pointed
 the wrong way while its SR went the other. The policy eval settles this arm; nothing before it does.
+
+
+## The probe — highest on this benchmark, and that is not good news
+
+| teacher | MLP probe R² | SR @60k sweep |
+|---|---:|---:|
+| **run13 flow-bmse** | **0.6836** | *pending* |
+| run4 ours-dual (aug on) | 0.6406 | 60.14 |
+| run7 DINO | 0.6212 | 60.87 |
+| run3 ours-single — the matched comparator | 0.5941 | **62.10** |
+
+run13's teacher is **the most action-decodable latent yet measured on LIBERO-plus**: +0.0895 over
+run3, ~8× the ±0.011 probe noise floor, and consistent with the teacher's flow head fitting ~17×
+below the predict-no-motion floor.
+
+⚠ **Read the third column before treating that as encouraging.** Among *working* teachers on this
+benchmark, probe R² has been **anti-correlated** with SR: run4 probed +0.047 over run3 and scored
+1.98 points lower; run7 probed +0.027 over and scored 1.23 lower. And run13's own MimicGen sibling
+run10-mg posted the largest intrinsic probe gain of any arm there (+0.0578) and bought **no**
+success.
+
+So the defensible claim is narrow: **the flow objective made the latent measurably more
+action-decodable.** Whether the policy can exploit that is the open question, and this number has
+no track record of answering it. Pre-registering that now, before the eval, so the result cannot be
+narrated either way after the fact.
