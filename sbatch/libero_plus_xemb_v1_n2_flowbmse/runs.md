@@ -17,7 +17,8 @@ asserts them.
 | 6 label export | `45418138` | **COMPLETED** | 5:13:58 | `LABEL_DONE_OK`; `FLOW_CKPT_CHECK_OK` (bounded_mse, clip 3.62, λ 0.008007606 recorded in the checkpoint), `SHAPE_CHECK_OK [1,8], 48,103 episodes, all 4 cameras, **no flow columns carried across**` — the labeled root is structurally identical to run3's and run7's. run3's export took 5:21:14, so the flow decoder costs nothing here (it is not in the export loop). | `LAM_JOB=45415659 CKPT=100000 GATE=0`, `-t 12 h` |
 | 7 probe gate | `45418139` | **COMPLETED** | 0:02:59 | **`GATE_OK`. best MLP R² 0.6836** (current_action; future_action_mean 0.6618), latent std 1.0642, **valid_rows 7,228,830 — the hard assertion hit exactly**. |
 | 8 policy run13 | `45418140` | **COMPLETED** | 20:55:26 | `POLICY_DONE_OK`, ckpt 20/40/60/80k, MaxRSS 190 GiB (run3 185 GiB). `MIX_LINT_OK` (400 n-shot + 3,793 play action-supervised, 31,188 latent-supervised — run3's budget exactly), `SCHED_CHECK_OK` (80k, decay 79,900, 2×80 = eff 160). Between run3's 18:36:12 and run7's 20:35:25. |
-| 9 eval sweep @60k / @80k | — | pending | — | st-07, `09_stage_and_eval_st07.sh` |
+| 9 eval sweep @60k | (st-07) | **DONE** | ~2 h | **60.45%** over the full 1,942, `missing_shards: []` |
+| 9 eval sweep @80k | (st-07) | running | — | |
 
 **Why stages 1-4 are not one chain.** Each produces a constant the next stage *pins*
 (`FLOW_NORM_SCALE`/`MANIFEST_MD5` from 2, `CALIB_LAMBDA_COMMIT` from 4). Pinning rather than
@@ -199,3 +200,68 @@ also claimed **run13**, for a scratch-CPB arm. This arm is `lp_run13_flowbmse_45
 directories differ so nothing is overwritten, but "run13" is now ambiguous on this benchmark and
 needs arbitrating before either goes into a paper table. Not resolved here: renaming another
 session's results is not this arm's call.
+
+
+# ⭐ RESULT @60k — a NULL with a negative lean, and the probe pointed the wrong way
+
+**run13 = 60.45%** vs **run3 = 62.10%** on the identical 1,942-episode sweep, `missing_shards: []`
+on both, staged with `MD5_OK` / `ARM_CHECK_OK` / `DISTINCT_OK`.
+
+| test | result |
+|---|---|
+| unpaired two-proportion (the house metric) | **Δ −1.65 pp**, SE 1.56, z −1.05, **p 0.29**, 95% CI **[−4.71, +1.42]** |
+| paired McNemar exact (both arms roll the same variants) | 293 arm-only wins vs 325 ref-only, 618 discordant (31.8%), **p 0.21** |
+
+Both tests agree: **not significant, leaning negative.** On LIBERO-plus, LAOF-style motion
+supervision with the corrected bounded-MSE objective **does not buy success rate**.
+
+## The proxy failed again, harder than before
+
+This is the sharpest instance yet of a pattern this benchmark keeps producing:
+
+| | run13 | run3 |
+|---|---:|---:|
+| teacher MLP probe R² | **0.6836** — highest ever measured here | 0.5941 |
+| flow head vs predict-no-motion floor | **16.8× better** | n/a |
+| `g_flow` at the latent | never collapsed, whole run | n/a |
+| **SR @60k** | **60.45** | **62.10** |
+
+The mechanism verifiably worked — the objective reached the shared latent for 100k steps, and an
+8-d code with no frame context predicted stride-5 flow ~17× better than predicting nothing — and
+the policy still came out **1.65 points lower**. Probe R² has now misranked a working teacher on
+this benchmark **five times** (dual-view, CLAM, DINO, and now both flow arms), and this is the
+largest intrinsic gain with a negative SR delta yet recorded.
+
+**This was pre-registered.** The probe reading above was written into this file *before* the eval
+ran, stating that the number had no track record of predicting SR here and should not be read as
+encouraging. It didn't.
+
+## Per-dim — the deficit is almost entirely `lighting`
+
+| dim | run13 | run3 | Δ | n |
+|---|---:|---:|---:|---:|
+| `lighting` | 65.43 | 74.20 | **−8.78** | 376 |
+| `texture` | 66.23 | 68.57 | −2.34 | 385 |
+| `camera` | 52.27 | 53.28 | −1.01 | 396 |
+| `add_object` | 65.19 | 65.71 | −0.52 | 385 |
+| `noise` | **53.75** | 49.75 | **+4.00** | 400 |
+
+Four dims are within noise of run3; `lighting` alone accounts for more than the entire aggregate
+deficit, and `noise` is the one real gain. A photometric-perturbation dim collapsing while a
+sensor-noise dim improves is a shape worth explaining rather than averaging away — RAFT flow is
+computed from brightness constancy, so a teacher trained to predict it may have become more
+sensitive to exactly the perturbation that violates that assumption. **Hypothesis, not a finding**:
+it rests on one dim of one seed at one checkpoint.
+
+## Cross-benchmark
+
+| | MimicGen (run10b) | LIBERO-plus (run13) |
+|---|---|---|
+| vs no-flow comparator | +0.014 / +0.020 (~1σ) | **−1.65 pp (p 0.29)** |
+| vs `smooth_l1` flow arm | +0.0400 (z ~1.95) | *no such arm* |
+| λ committed | 7.382417e-02 | 8.007606e-03 (**9.2× apart**) |
+| teacher probe | — | highest on the benchmark, SR still down |
+
+run10b's ~1σ positive on MimicGen does **not** replicate here. Taken together the two arms say the
+loss *shape* matters a great deal for what the latent learns (run10b vs run10-mg, +0.0400) while
+motion supervision itself buys **no measurable success** on either benchmark.
