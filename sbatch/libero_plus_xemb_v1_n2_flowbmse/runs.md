@@ -16,7 +16,7 @@ asserts them.
 | 5 teacher | `45415659` | **COMPLETED** | 7:28:16 | `LAM_DONE_OK`, ckpt 70/80/90/100k, MaxRSS **158 GiB** (cap 488; run3 measured 105 GiB — the flow column in the dataloader costs ~50% more host RAM). **1.22× run3's 6:07:33**, matching the +20% the flow decoder cost on MimicGen. | **all 10 guards OK**, incl. `EQUIVALENCE_OK` (identical to run3 except the 7 flow fields and the pool path, **episode list byte-identical**) and `LAMBDA_CHECK_OK` (1.00× the calibrated value). Submitted alone so the guards could be read before 6–8 were chained. `-t 14 h`. |
 | 6 label export | `45418138` | **COMPLETED** | 5:13:58 | `LABEL_DONE_OK`; `FLOW_CKPT_CHECK_OK` (bounded_mse, clip 3.62, λ 0.008007606 recorded in the checkpoint), `SHAPE_CHECK_OK [1,8], 48,103 episodes, all 4 cameras, **no flow columns carried across**` — the labeled root is structurally identical to run3's and run7's. run3's export took 5:21:14, so the flow decoder costs nothing here (it is not in the export loop). | `LAM_JOB=45415659 CKPT=100000 GATE=0`, `-t 12 h` |
 | 7 probe gate | `45418139` | **COMPLETED** | 0:02:59 | **`GATE_OK`. best MLP R² 0.6836** (current_action; future_action_mean 0.6618), latent std 1.0642, **valid_rows 7,228,830 — the hard assertion hit exactly**. |
-| 8 policy run13 | `45418140` | PENDING `afterok:45418139` | — | `-t 30 h` |
+| 8 policy run13 | `45418140` | **COMPLETED** | 20:55:26 | `POLICY_DONE_OK`, ckpt 20/40/60/80k, MaxRSS 190 GiB (run3 185 GiB). `MIX_LINT_OK` (400 n-shot + 3,793 play action-supervised, 31,188 latent-supervised — run3's budget exactly), `SCHED_CHECK_OK` (80k, decay 79,900, 2×80 = eff 160). Between run3's 18:36:12 and run7's 20:35:25. |
 | 9 eval sweep @60k / @80k | — | pending | — | st-07, `09_stage_and_eval_st07.sh` |
 
 **Why stages 1-4 are not one chain.** Each produces a constant the next stage *pins*
@@ -175,3 +175,27 @@ So the defensible claim is narrow: **the flow objective made the latent measurab
 action-decodable.** Whether the policy can exploit that is the open question, and this number has
 no track record of answering it. Pre-registering that now, before the eval, so the result cannot be
 narrated either way after the fact.
+
+
+## Stage 9 — the first 60k eval attempt was VOID (GPU contention), re-running
+
+**Do not use `summary.json` from the 02:24 run.** It reports `total {n: 393, success_pct: 66.41}`
+over **393 of 1,942 episodes**, with **16 of 20 shards missing**. The 66.41% is a fifth of the
+protocol and is not comparable to any other arm's sweep. The stage-9 result parser flagged it
+(`⚠ MISSING SHARDS`) and the aggregator wrote `INCOMPLETE` — the guard worked; the run did not.
+
+**Cause: `torch.AcceleratorError: CUDA error: out of memory`,** from GPU contention with a
+**concurrent peer session's eval on the same 4090** — `lp_run13_scratchcpb_45411220_080000`, not
+this arm. Each shard process holds ~2.1 GB, so 8 of mine (~17 GB) plus theirs exceeded 24 GB.
+Previous arms ran `JOBS=8` successfully because they had the GPU to themselves. **`JOBS=8` is not
+a safe default on a shared workstation** — size it against what else is resident, not against the
+card.
+
+Re-running at `JOBS=4`. The runner skips any shard that already has `eval_info.json`
+(`run_libero_plus_eval.sh:120`), so only the 16 missing shards are redone.
+
+⚠ **RUN-NUMBER COLLISION.** A peer session is evaluating `lp_run13_scratchcpb_45411220` — it has
+also claimed **run13**, for a scratch-CPB arm. This arm is `lp_run13_flowbmse_45418140`. The result
+directories differ so nothing is overwritten, but "run13" is now ambiguous on this benchmark and
+needs arbitrating before either goes into a paper table. Not resolved here: renaming another
+session's results is not this arm's call.
