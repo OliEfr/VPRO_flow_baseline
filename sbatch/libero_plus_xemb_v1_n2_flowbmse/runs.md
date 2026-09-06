@@ -18,7 +18,7 @@ asserts them.
 | 7 probe gate | `45418139` | **COMPLETED** | 0:02:59 | **`GATE_OK`. best MLP R² 0.6836** (current_action; future_action_mean 0.6618), latent std 1.0642, **valid_rows 7,228,830 — the hard assertion hit exactly**. |
 | 8 policy run13 | `45418140` | **COMPLETED** | 20:55:26 | `POLICY_DONE_OK`, ckpt 20/40/60/80k, MaxRSS 190 GiB (run3 185 GiB). `MIX_LINT_OK` (400 n-shot + 3,793 play action-supervised, 31,188 latent-supervised — run3's budget exactly), `SCHED_CHECK_OK` (80k, decay 79,900, 2×80 = eff 160). Between run3's 18:36:12 and run7's 20:35:25. |
 | 9 eval sweep @60k | (st-07) | **DONE** | ~2 h | **60.45%** over the full 1,942, `missing_shards: []` |
-| 9 eval sweep @80k | (st-07) | running | — | |
+| 9 eval sweep @80k | (st-07) | **DONE** | ~2 h | **61.53%** over the full 1,942, `missing_shards: []` |
 
 **Why stages 1-4 are not one chain.** Each produces a constant the next stage *pins*
 (`FLOW_NORM_SCALE`/`MANIFEST_MD5` from 2, `CALIB_LAMBDA_COMMIT` from 4). Pinning rather than
@@ -265,3 +265,37 @@ it rests on one dim of one seed at one checkpoint.
 run10b's ~1σ positive on MimicGen does **not** replicate here. Taken together the two arms say the
 loss *shape* matters a great deal for what the latent learns (run10b vs run10-mg, +0.0400) while
 motion supervision itself buys **no measurable success** on either benchmark.
+
+
+# @80k — 61.53%, and the conclusion does not move
+
+Full 1,942 sweep, `missing_shards: []`. Within-arm against its own 60k: **+1.08 pp**, SE 1.57,
+z +0.69, p 0.49 unpaired; 262 vs 241 wins over 503 discordant, McNemar **p 0.37**. **Not
+significant** — run13's best checkpoint is 80k, but only nominally.
+
+⚠ **There is NO matched 80k comparator.** run3 was swept at 60k only (`_060000_sweep`,
+`_060000_full`, `_060000_sweep_seed7` — no 80k exists). Comparing run13@80k against run3@60k pits
+different training budgets, which is precisely the error the DINO page documents at length. It is
+therefore **not** quoted as a cross-arm result here.
+
+What can be said without that error, and it is the conservative reading:
+
+| | run13 | run3 |
+|---|---:|---:|
+| @60k — the matched comparison | 60.45 | **62.10** |
+| @80k — run13's *best* checkpoint | 61.53 | *not run* |
+
+**Even at its best checkpoint, run13 does not reach run3's only checkpoint.** Cherry-picking in
+run13's favour still yields no gain, which makes the null robust rather than checkpoint-dependent.
+
+### Incidental: the 60k→80k decline is arm-specific, not universal
+
+[[libero-plus-dino-baseline]] left this open — "does every arm decline from 60k→80k, or is DINO
+unusually prone to it?" run13 is a counter-example: DINO fell **−2.43 pp** over that interval while
+run13 **rose +1.08**. So the direction is a property of the arm, not of the schedule, and the DINO
+decline should not be generalised into a house rule. (Both moves are individually n.s.; the useful
+content is the sign disagreement, not either magnitude.)
+
+Per-dim 60k→80k: `texture` +3.12, `add_object` +2.34, `lighting` +1.33, `camera` +0.51,
+`noise` −1.75 — i.e. the `lighting` hole partially refills with more training but does not close
+(66.76 at 80k against run3's 74.20 at 60k).
