@@ -26,7 +26,11 @@ divergences_from_reference=(recorded in the brain page mimicgen-flow-baseline)
      the calibration A/B. Measured: the frame alone explains 67-81% of the flow target on
      this artifact, so conditioning on it drains the gradient the arm exists to measure.
   2. target is raw (u,v)/flow_norm_scale, not their SAM-masked HSV->RGB uint8 rendering
-  3. loss is smooth_l1 beta=0.1 (our recon family), not MSE
+  3. the loss SHAPE is now a config choice (flow_loss_shape), and both are reachable:
+     "smooth_l1" beta=0.1 on the raw target (our recon family, the original port), and
+     "bounded_mse" = mse(tanh(pred), clip(target, flow_clip_px)/flow_clip_px), which is
+     LAOF's own objective shape. The smooth_l1 path is BIT-IDENTICAL across that change
+     (commit 3da8dc0), so arms trained before it remain reproducible.
   4. explicit calibrated flow_decoder_weight; their code has NO weight anywhere (implicit
      weight = shared image normalization + SAM mask + per-env sigma clip)
   5. frame stride 5 (0.25 s @ 20 fps), 256^2 -> 32x32 target; theirs stride 1, 64x64
@@ -35,12 +39,25 @@ divergences_from_reference=(recorded in the brain page mimicgen-flow-baseline)
 # where <shortcommit> is the last commit touching src/ (check: git diff <commit> -- src/ is
 # empty). Cut a NEW snapshot if src/ changes.
 
-[deployed] 2026-08-25  (CURRENT -- the latent-only arm; this is the one to run)
+[deployed] 2026-08-25  (SUPERSEDED as the default -- smooth_l1 + latent_only.
+           KEEP: run10-mg's teacher was trained on it, so it is that arm's reproducibility
+           anchor. Do NOT delete. It is simply no longer the one to run.)
 snapshot=/gpfs/projects/ehpc637/oliver_hausdoerfer/code/lerobot_policy_lam_plain_flow_1a4978e_20260825
 commit=1a4978e (last commit touching src/; `git diff 1a4978e -- src/` empty at deploy time)
 bundle=/gpfs/projects/ehpc637/oliver_hausdoerfer/sbatch/mimicgen_xemb_v1_2frame_flow_zo
 pool=/gpfs/scratch/ehpc637/oliver_hausdorfer/cache/huggingface/lerobot/mimicgen_allemb_frontside_flowraft32
 verified_on_cluster=tests/forward_fingerprint.py gate-off == 6.261017322540e-01 / 99306
+
+[deployed] 2026-09-02  (CURRENT -- bounded_mse + latent_only; THIS IS THE ONE TO RUN)
+snapshot=/gpfs/projects/ehpc637/oliver_hausdoerfer/code/lerobot_policy_lam_plain_flow_3da8dc0_20260902
+commit=3da8dc0 (last commit touching src/; `git diff 3da8dc0 -- src/` empty)
+bundles=/gpfs/projects/ehpc637/oliver_hausdoerfer/sbatch/mimicgen_xemb_v1_2frame_flow_bmse
+        /gpfs/projects/ehpc637/oliver_hausdoerfer/sbatch/libero_plus_xemb_v1_n2_flowbmse
+        /gpfs/projects/ehpc637/oliver_hausdoerfer/sbatch/rlfv_libero_xemb_v1_tv_flowbmse
+verified_on_cluster=tests/forward_fingerprint.py gate-off == 6.261017322540e-01 / 99306
+note=the ONLY deployed tree that has the flow_loss_shape field. An older flow snapshot accepts
+  the key, IGNORES it, and trains smooth_l1 while every log line says bounded_mse -- which is why
+  every bundle asserts SNAPSHOT_CHECK and SHAPE_CHECK together.
 
 [superseded] 2026-08-25, renamed 2026-08-26
 snapshot=/gpfs/projects/ehpc637/oliver_hausdoerfer/code/lerobot_policy_lam_plain_flow_c895cae_20260825
